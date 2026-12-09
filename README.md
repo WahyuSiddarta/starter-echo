@@ -50,7 +50,7 @@ Update Go imports that begin with `starter-echo/` to use the new module path. Up
 - `server.go` runs the HTTP server and coordinates graceful shutdown.
 - `internal/background/` runs detached jobs and drains them at shutdown.
 - `internal/config/` loads and validates startup settings from the environment.
-- `internal/controller/` owns Echo handlers and their business workflows.
+- `internal/controller/` owns Echo handlers and their business workflows. Startup creates one shared controller for all route groups.
 - `internal/helper/` is for shared utilities.
 - `internal/model/` owns domain types and queries. Startup injects the shared `*sqlx.DB` once into `model.Models`.
 - `internal/database/` opens the shared `sqlx` pool using the pgx PostgreSQL driver.

@@ -5,15 +5,35 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
+var (
+	ErrUserNotFound = errors.New("user not found")
+	ErrEmailTaken   = errors.New("email is already registered")
+)
+
+// User is the public account representation.
+type User struct {
+	UserID    string    `json:"user_id" db:"user_id"`
+	Email     string    `json:"email" db:"email"`
+	CreatedAt time.Time `json:"created_at" db:"created_at"`
+}
+
+// UserCredentials contains the account and its stored password verifier.
+type UserCredentials struct {
+	User
+	Salt []byte `json:"-" db:"password_salt"`
+	Hash []byte `json:"-" db:"password_hash"`
+}
+
 func (m *Models) CreateUser(ctx context.Context, id, email string, salt, hash []byte) (User, error) {
 	const query = `
 		INSERT INTO users (user_id, email, password_salt, password_hash)
-		VALUES ($1::text::uuid, $2, $3, $4)
-		RETURNING user_id::text AS user_id, email, created_at`
+		VALUES ($1, $2, $3, $4)
+		RETURNING user_id, email, created_at`
 
 	var user User
 	err := m.db.GetContext(ctx, &user, query, id, email, salt, hash)
@@ -29,7 +49,7 @@ func (m *Models) CreateUser(ctx context.Context, id, email string, salt, hash []
 
 func (m *Models) UserCredentials(ctx context.Context, email string) (UserCredentials, error) {
 	const query = `
-		SELECT user_id::text AS user_id, email, created_at, password_salt, password_hash
+		SELECT user_id, email, created_at, password_salt, password_hash
 		FROM users
 		WHERE email = $1`
 
@@ -46,9 +66,9 @@ func (m *Models) UserCredentials(ctx context.Context, email string) (UserCredent
 
 func (m *Models) UserByID(ctx context.Context, id string) (User, error) {
 	const query = `
-		SELECT user_id::text AS user_id, email, created_at
+		SELECT user_id, email, created_at
 		FROM users
-		WHERE user_id = $1::text::uuid`
+		WHERE user_id = $1`
 
 	var user User
 	err := m.db.GetContext(ctx, &user, query, id)

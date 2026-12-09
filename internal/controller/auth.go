@@ -1,7 +1,6 @@
 package controller
 
 import (
-	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"errors"
@@ -13,29 +12,11 @@ import (
 	"github.com/go-playground/validator/v10"
 	"github.com/labstack/echo/v5"
 
-	"starter-echo/internal/helper"
 	"starter-echo/internal/middleware"
 	"starter-echo/internal/model"
 )
 
 const maxAuthBody = 16 << 10
-
-// UserStore is the user persistence required by the auth controller.
-type UserStore interface {
-	CreateUser(ctx context.Context, id, email string, salt, hash []byte) (model.User, error)
-	UserCredentials(ctx context.Context, email string) (model.UserCredentials, error)
-	UserByID(ctx context.Context, id string) (model.User, error)
-}
-
-type Auth struct {
-	users     UserStore
-	tokens    *helper.Tokens
-	hashSlots chan struct{}
-}
-
-func NewAuth(users UserStore, tokens *helper.Tokens) *Auth {
-	return &Auth{users: users, tokens: tokens, hashSlots: make(chan struct{}, 4)}
-}
 
 type credentialsRequest struct {
 	Email    string `json:"email" validate:"required,email,max=254"`
@@ -53,7 +34,7 @@ type fieldError struct {
 	Param string `json:"param,omitempty"`
 }
 
-func (a *Auth) Register(c *echo.Context) error {
+func (h *Controller) Register(c *echo.Context) error {
 	var input registrationRequest
 	if err := decodeAuthBody(c, &input); err != nil {
 		return err
@@ -66,12 +47,12 @@ func (a *Auth) Register(c *echo.Context) error {
 	ctx := c.Request().Context()
 	salt := make([]byte, saltLength)
 	rand.Read(salt)
-	hash, err := a.hashPassword(ctx, input.Password, salt)
+	hash, err := h.hashPassword(ctx, input.Password, salt)
 	if err != nil {
 		return err
 	}
 
-	user, err := a.users.CreateUser(ctx, uuid.NewV7().String(), strings.ToLower(input.Email), salt, hash)
+	user, err := h.models.CreateUser(ctx, uuid.NewV7().String(), strings.ToLower(input.Email), salt, hash)
 	if errors.Is(err, model.ErrEmailTaken) {
 		return echo.NewHTTPError(http.StatusConflict, "Email is already registered")
 	}
@@ -81,7 +62,7 @@ func (a *Auth) Register(c *echo.Context) error {
 	return c.JSON(http.StatusCreated, response{Status: statusOK, Data: user})
 }
 
-func (a *Auth) Login(c *echo.Context) error {
+func (h *Controller) Login(c *echo.Context) error {
 	var input credentialsRequest
 	if err := decodeAuthBody(c, &input); err != nil {
 		return err
@@ -92,7 +73,7 @@ func (a *Auth) Login(c *echo.Context) error {
 	}
 
 	ctx := c.Request().Context()
-	credentials, err := a.users.UserCredentials(ctx, strings.ToLower(input.Email))
+	credentials, err := h.models.UserCredentials(ctx, strings.ToLower(input.Email))
 	missing := errors.Is(err, model.ErrUserNotFound)
 	if err != nil && !missing {
 		return err
@@ -103,7 +84,7 @@ func (a *Auth) Login(c *echo.Context) error {
 		credentials.Hash = make([]byte, hashLength)
 	}
 
-	hash, err := a.hashPassword(ctx, input.Password, credentials.Salt)
+	hash, err := h.hashPassword(ctx, input.Password, credentials.Salt)
 	if err != nil {
 		return err
 	}
@@ -111,7 +92,7 @@ func (a *Auth) Login(c *echo.Context) error {
 		return echo.NewHTTPError(http.StatusUnauthorized, "Invalid email or password")
 	}
 
-	token, err := a.tokens.Issue(credentials.User.UserID)
+	token, err := h.tokens.Issue(credentials.User.UserID)
 	if err != nil {
 		return err
 	}
@@ -119,8 +100,8 @@ func (a *Auth) Login(c *echo.Context) error {
 	return c.JSON(http.StatusOK, response{Status: statusOK, Data: token})
 }
 
-func (a *Auth) Me(c *echo.Context) error {
-	user, err := a.users.UserByID(c.Request().Context(), middleware.AuthSubject(c))
+func (h *Controller) Me(c *echo.Context) error {
+	user, err := h.models.UserByID(c.Request().Context(), middleware.AuthSubject(c))
 	if errors.Is(err, model.ErrUserNotFound) {
 		return echo.ErrUnauthorized
 	}

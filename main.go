@@ -12,6 +12,7 @@ import (
 
 	"starter-echo/internal/background"
 	"starter-echo/internal/config"
+	"starter-echo/internal/controller"
 	"starter-echo/internal/database"
 	"starter-echo/internal/helper"
 	"starter-echo/internal/logging"
@@ -32,32 +33,25 @@ func run() int {
 	}
 
 	logger := logging.New(settings.Logging)
-	var models *model.Models
-
 	db := database.Open(settings.Database)
 	defer db.Close()
-	models = model.New(db)
+	models := model.New(db)
 
 	echoLogger := slog.New(zapslog.NewHandler(logger.Core()))
 	jobs := background.New(logger)
-	var telegramPool *telegram.Pool
-	var enqueuePanicAlert func(string) error
-
-	telegramPool, err = telegram.NewPool(settings.Telegram, jobs, logger)
+	telegramPool, err := telegram.NewPool(settings.Telegram, jobs, logger)
 	if err != nil {
 		logger.Error("Failed to start Telegram worker pool", zap.Error(err))
 		return 1
 	}
-	enqueuePanicAlert = telegramPool.Enqueue
-
-	handler := router.New(echoLogger, enqueuePanicAlert)
+	var tokens *helper.Tokens
 	if len(settings.JWTKey) > 0 {
-		tokens := helper.NewTokens(settings.JWTKey)
-		router.RegisterAuth(handler, models, tokens)
+		tokens = helper.NewTokens(settings.JWTKey)
 	}
+	handlers := controller.New(models, tokens)
 	server := &http.Server{
 		Addr:              ":" + strconv.Itoa(settings.Port),
-		Handler:           handler,
+		Handler:           router.New(echoLogger, telegramPool.Enqueue, handlers, tokens),
 		ReadHeaderTimeout: 5 * time.Second,
 		ErrorLog:          slog.NewLogLogger(echoLogger.Handler(), slog.LevelError),
 	}

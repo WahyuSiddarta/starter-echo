@@ -15,9 +15,9 @@ This repository is the starter for new Go HTTP services using Echo v5. Use Go 1.
 - `internal/router` configures Echo and registers routes and middleware.
 - `internal/background` runs detached in-process jobs using the shared application runner.
 - `internal/config` owns process environment reads, defaults, parsing, and startup validation. Default unset variables and reject blank or invalid required values. Pass typed settings to consumers.
-- `internal/controller` owns HTTP handlers, request and response types, and the business workflow for each endpoint.
+- `internal/controller` owns HTTP handlers, request and response types, and endpoint business workflows. Construct one `*controller.Controller` at startup and register handler methods on it.
 - `internal/helper` contains small shared utilities that do not depend on controllers, models, or database connections.
-- `internal/model` owns domain types and PostgreSQL queries. Inject the shared `*sqlx.DB` once with `model.New(db)` and use the resulting `*model.Models` receiver for new models.
+- `internal/model` owns domain types and PostgreSQL queries. Inject the shared `*sqlx.DB` once with `model.New(db)` and use the resulting `*model.Models` receiver for new models. Pass that concrete instance to the shared controller at startup.
 - `internal/database` opens the shared `sqlx` pool using the pgx PostgreSQL driver. Initialize it from the shared `DATABASE_URL` setting before wiring features that use it. Startup passes it to the model package and closes it after shutdown drains.
 - `internal/telegram` sends bot messages through a fixed worker pool and a shared Resty client. Submit messages with `Pool.Enqueue` and handle queue-full and shutdown errors.
 - `internal/logging` owns Zap setup, sampling, and request logging. Use one Zap core for JSON logs to stdout, with the `zapslog` adapter for Echo and HTTP server logs. Sample only logs below error level. Log ordinary HTTP 4xx responses at info level and server failures at error level.

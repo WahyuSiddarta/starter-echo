@@ -11,13 +11,14 @@ import (
 
 	"github.com/labstack/echo/v5"
 
+	"starter-echo/internal/controller"
 	"starter-echo/internal/middleware"
 	"starter-echo/internal/router"
 )
 
 func TestGlobalRateLimiterUsesClientIP(t *testing.T) {
 	rate, burst := middleware.Limit(0.5), 1
-	e := router.New(slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
+	e := router.New(slog.New(slog.NewTextHandler(io.Discard, nil)), nil, controller.New(nil, nil), nil)
 	e.GET("/limited", func(c *echo.Context) error {
 		return c.NoContent(http.StatusNoContent)
 	}, middleware.GlobalRateLimiter(&rate, &burst))

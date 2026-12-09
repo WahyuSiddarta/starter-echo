@@ -7,6 +7,6 @@ import (
 )
 
 // Favicon acknowledges browser favicon requests without serving an icon.
-func Favicon(c *echo.Context) error {
+func (*Controller) Favicon(c *echo.Context) error {
 	return c.NoContent(http.StatusNoContent)
 }

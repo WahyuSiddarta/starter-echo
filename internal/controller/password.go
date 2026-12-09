@@ -12,10 +12,10 @@ const (
 	hashLength = 32
 )
 
-func (a *Auth) hashPassword(ctx context.Context, password string, salt []byte) ([]byte, error) {
+func (h *Controller) hashPassword(ctx context.Context, password string, salt []byte) ([]byte, error) {
 	select {
-	case a.hashSlots <- struct{}{}:
-		defer func() { <-a.hashSlots }()
+	case h.hashSlots <- struct{}{}:
+		defer func() { <-h.hashSlots }()
 	default:
 		return nil, echo.ErrServiceUnavailable
 	}

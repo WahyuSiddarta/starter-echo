@@ -2,7 +2,7 @@ package router_test
 
 import (
 	"bytes"
-	"context"
+	"database/sql/driver"
 	json "encoding/json/v2"
 	"io"
 	"log/slog"
@@ -10,45 +10,35 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 	"uuid"
 
+	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jmoiron/sqlx"
+
+	"starter-echo/internal/controller"
 	"starter-echo/internal/helper"
 	"starter-echo/internal/model"
 	"starter-echo/internal/router"
 )
 
-type memoryUsers struct {
-	credentials model.UserCredentials
-}
+type argumentMatcher func(driver.Value) bool
 
-func (s *memoryUsers) CreateUser(_ context.Context, id, email string, salt, hash []byte) (model.User, error) {
-	if s.credentials.User.Email == email {
-		return model.User{}, model.ErrEmailTaken
-	}
-	user := model.User{UserID: id, Email: email}
-	s.credentials = model.UserCredentials{User: user, Salt: salt, Hash: hash}
-	return user, nil
-}
-
-func (s *memoryUsers) UserCredentials(_ context.Context, email string) (model.UserCredentials, error) {
-	if s.credentials.User.Email != email {
-		return model.UserCredentials{}, model.ErrUserNotFound
-	}
-	return s.credentials, nil
-}
-
-func (s *memoryUsers) UserByID(_ context.Context, id string) (model.User, error) {
-	if s.credentials.User.UserID != id {
-		return model.User{}, model.ErrUserNotFound
-	}
-	return s.credentials.User, nil
+func (match argumentMatcher) Match(value driver.Value) bool {
+	return match(value)
 }
 
 func TestRegisterLoginAndAuthenticatedUser(t *testing.T) {
-	store := &memoryUsers{}
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	models := model.New(sqlx.NewDb(db, "pgx"))
 	tokens := helper.NewTokens(bytes.Repeat([]byte{1}, 32))
-	e := router.New(slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
-	router.RegisterAuth(e, store, tokens)
+	handlers := controller.New(models, tokens)
+	e := router.New(slog.New(slog.NewTextHandler(io.Discard, nil)), nil, handlers, tokens)
 
 	request := func(method, path, body, authorization string, want int) []byte {
 		t.Helper()
@@ -64,6 +54,28 @@ func TestRegisterLoginAndAuthenticatedUser(t *testing.T) {
 	}
 
 	const credentials = `{"email":" User@Example.com ","password":"valid long passphrase"}`
+	const email = "user@example.com"
+	const insertUser = "INSERT INTO users"
+	const selectCredentials = "SELECT user_id, email, created_at, password_salt, password_hash"
+	userID := uuid.NewV7().String()
+	createdAt := time.Now().UTC()
+	userColumns := []string{"user_id", "email", "created_at"}
+	credentialColumns := []string{"user_id", "email", "created_at", "password_salt", "password_hash"}
+	var salt, hash []byte
+	matchUUIDv7 := argumentMatcher(func(value driver.Value) bool {
+		text, ok := value.(string)
+		id, err := uuid.Parse(text)
+		return ok && err == nil && id[6]>>4 == 7
+	})
+	mock.ExpectQuery(insertUser).
+		WithArgs(matchUUIDv7, email, argumentMatcher(func(value driver.Value) bool {
+			salt, _ = value.([]byte)
+			return len(salt) == 16
+		}), argumentMatcher(func(value driver.Value) bool {
+			hash, _ = value.([]byte)
+			return len(hash) == 32 && !bytes.Contains(hash, []byte("valid long passphrase"))
+		})).
+		WillReturnRows(sqlmock.NewRows(userColumns).AddRow(userID, email, createdAt))
 	registered := request(http.MethodPost, "/auth/register", credentials, "", http.StatusCreated)
 	var account struct {
 		Status string     `json:"status"`
@@ -76,17 +88,23 @@ func TestRegisterLoginAndAuthenticatedUser(t *testing.T) {
 	if err != nil || id[6]>>4 != 7 || account.Status != "OK" || account.Data.Email != "user@example.com" {
 		t.Fatalf("unexpected account: %s", registered)
 	}
-	if len(store.credentials.Salt) != 16 || len(store.credentials.Hash) != 32 ||
-		bytes.Contains(store.credentials.Hash, []byte("valid long passphrase")) {
-		t.Fatal("unexpected stored password verifier")
-	}
+	mock.ExpectQuery(insertUser).
+		WithArgs(matchUUIDv7, email, sqlmock.AnyArg(), sqlmock.AnyArg()).
+		WillReturnError(&pgconn.PgError{Code: "23505", ConstraintName: "users_email_key"})
 	request(http.MethodPost, "/auth/register", credentials, "", http.StatusConflict)
+
+	mock.ExpectQuery(selectCredentials).WithArgs(email).
+		WillReturnRows(sqlmock.NewRows(credentialColumns).AddRow(userID, email, createdAt, salt, hash))
 	wrong := request(http.MethodPost, "/auth/login", `{"email":"user@example.com","password":"wrong"}`, "", http.StatusUnauthorized)
+	mock.ExpectQuery(selectCredentials).WithArgs("missing@example.com").
+		WillReturnRows(sqlmock.NewRows(credentialColumns))
 	unknown := request(http.MethodPost, "/auth/login", `{"email":"missing@example.com","password":"wrong"}`, "", http.StatusUnauthorized)
 	if !bytes.Equal(wrong, unknown) {
 		t.Fatal("invalid credential responses differ")
 	}
 
+	mock.ExpectQuery(selectCredentials).WithArgs(email).
+		WillReturnRows(sqlmock.NewRows(credentialColumns).AddRow(userID, email, createdAt, salt, hash))
 	signedIn := request(http.MethodPost, "/auth/login", credentials, "", http.StatusOK)
 	var login struct {
 		Data helper.AccessToken `json:"data"`
@@ -100,8 +118,13 @@ func TestRegisterLoginAndAuthenticatedUser(t *testing.T) {
 	}
 	request(http.MethodGet, "/auth/me", "", "", http.StatusUnauthorized)
 	request(http.MethodGet, "/auth/me", "", "Bearer invalid", http.StatusUnauthorized)
+	mock.ExpectQuery("SELECT user_id, email, created_at").WithArgs(userID).
+		WillReturnRows(sqlmock.NewRows(userColumns).AddRow(userID, email, createdAt))
 	me := request(http.MethodGet, "/auth/me", "", "Bearer "+login.Data.AccessToken, http.StatusOK)
 	if !bytes.Equal(me, registered) {
 		t.Fatal("authenticated profile differs from registered account")
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
 	}
 }
