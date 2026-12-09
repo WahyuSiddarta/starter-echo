@@ -1,0 +1,54 @@
+package config
+
+import (
+	"errors"
+	"os"
+	"strconv"
+	"strings"
+
+	"go.uber.org/zap/zapcore"
+)
+
+// Config holds the validated startup settings for the service.
+type Config struct {
+	Port    int
+	Logging Logging
+}
+
+// Logging holds the startup settings for the JSON logger.
+type Logging struct {
+	Level         zapcore.Level
+	SamplePercent int
+}
+
+// Load reads and validates the service's process environment.
+func Load() (Config, error) {
+	port, err := strconv.ParseUint(envOrDefault("PORT", "8080"), 10, 16)
+	if err != nil || port == 0 {
+		return Config{}, errors.New("PORT must be an integer from 1 to 65535")
+	}
+
+	levelText := strings.ToLower(envOrDefault("LOG_LEVEL", "info"))
+	var level zapcore.Level
+	if err := level.UnmarshalText([]byte(levelText)); err != nil || level.String() != levelText || level > zapcore.ErrorLevel {
+		return Config{}, errors.New("LOG_LEVEL must be debug, info, warn, or error")
+	}
+
+	percent, err := strconv.Atoi(envOrDefault("LOG_SAMPLE_PERCENT", "10"))
+	if err != nil || percent < 0 || percent > 100 {
+		return Config{}, errors.New("LOG_SAMPLE_PERCENT must be an integer from 0 to 100")
+	}
+
+	return Config{
+		Port:    int(port),
+		Logging: Logging{Level: level, SamplePercent: percent},
+	}, nil
+}
+
+func envOrDefault(name, fallback string) string {
+	value, exists := os.LookupEnv(name)
+	if !exists {
+		return fallback
+	}
+	return strings.TrimSpace(value)
+}

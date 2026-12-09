@@ -1,0 +1,16 @@
+# Local environment settings
+.env
+.env.*
+!.env.example
+!.env.*.example
+
+# Go binaries and test output
+/starter-echo
+/starter-echo.exe
+/bin/
+*.test
+/coverage.out
+/coverage.html
+
+# macOS metadata
+.DS_Store

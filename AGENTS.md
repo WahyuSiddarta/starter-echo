@@ -1,0 +1,47 @@
+# AGENTS.md
+
+This repository is the starter for new Go HTTP services using Echo v5. Use Go 1.25 or newer.
+
+## Start a new service
+
+- Copy this starter into the new repository, including this file, `.gitignore`, `README.md`, `main.go`, `go.mod`, `go.sum`, and the `internal/` directory.
+- Set the Go module path to the new repository's import path, update imports that start with `starter-echo/`, and update the README with the service's name and purpose.
+- Keep this file in the new repository so agents can follow the same defaults. Add service-specific instructions when the project needs them.
+
+## Package layout
+
+- `main.go` loads validated configuration, then wires dependencies, routes, and middleware.
+- `internal/config` owns process environment reads, defaults, parsing, and startup validation. Default unset variables and reject blank or invalid values. Pass typed settings to consumers.
+- `internal/controller` contains Echo handlers and their request and response types.
+- `internal/helper` contains small shared utilities that do not depend on controllers, models, or database connections.
+- `internal/model` contains domain types.
+- `internal/database` owns database settings, connection setup, and pool configuration. Read settings at startup and reuse the initialized database pool.
+- `internal/logging` owns Zap setup, sampling, and request logging. Use one Zap core for JSON logs to stdout, with the `zapslog` adapter for Echo and HTTP server logs. Sample only logs below error level. Log HTTP 5xx responses at error level.
+- When authentication is required, put Echo JWT verification middleware in `internal/middleware`. Use `internal/auth` if the service needs shared token issuance or claims logic. Keep these packages in the service's Go module.
+
+## New environment variables
+
+- When adding an environment variable, add its key to the local `.env` and ask the user for the correct value.
+- Update the bootstrap config checker in `internal/config` to parse and validate the new setting before startup uses it. Pass the validated setting to its consumer through the typed config.
+
+## Request error logging
+
+- Models and helpers return errors to their callers. Wrap an error with operation context when it helps identify what failed.
+- Return controller errors for the request logger to record once. Use `c.Logger()` for errors the controller handles locally and needs to record.
+- The request logger and `c.Logger()` include the matched route pattern and request ID automatically.
+
+## JSON input and validation
+
+- For endpoints that accept a request body, accept JSON and decode it into a typed request struct. Use `json` tags for field names.
+- Use the JSON decoder for type checks. For example, a `float64` field accepts a JSON number and rejects a quoted string. Use `*float64` when validation needs to distinguish zero from a missing or null value.
+- Use `go-playground/validator/v10` for request field constraints. Add `validate` tags to request structs and call Echo's `c.Validate(&request)` explicitly after successful JSON decoding. Reuse the validator initialized at startup. Check business rules separately.
+- Map `validator.ValidationErrors` to stable API error codes. Read the JSON field name, rule tag, and rule parameter through `Field()`, `Tag()`, and `Param()`. For example, map `gte=1` on a numeric `amount` to `MIN_VALUE` with `min: 1`. Keep raw validator error text out of API responses. Translate at the API response layer or in the client, depending on the service's contract.
+
+## Work on a service
+
+- Register routes and middleware with Echo. Keep handlers focused on HTTP concerns and move business logic into separate functions or packages as it grows.
+- Keep `GET /health` independent of databases and external services. It returns HTTP 200 with `{"status":"ok"}`.
+- Preserve the `PORT` environment variable and default port `8080` unless the service has a different requirement.
+- Keep changes focused. Reuse existing packages and helpers, and add dependencies or directories when the service needs them.
+- Format Go code with `gofmt`. Prefer source inspection and checks that need no downloads or build caches.
+- Ask before starting the backend, running migrations or live integration tests, accessing services that require credentials or a VPN, or running commands that may download dependencies or populate build caches.
