@@ -4,9 +4,11 @@ This repository is the starter for new Go HTTP services using Echo v5. Use Go 1.
 
 ## Start a new service
 
-- Copy this starter into the new repository, including this file, `.air.toml`, `.gitignore`, `README.md`, `main.go`, `server.go`, `go.mod`, `go.sum`, and the `internal/` and `migrations/` directories.
+- Copy this starter into the new repository, including this file, `CLAUDE.md`, `.air.toml`, `.gitignore`, `README.md`, `main.go`, `server.go`, `go.mod`, `go.sum`, and the `internal/` and `migrations/` directories.
 - Set the Go module path to the new repository's import path, update imports that start with `starter-echo/`, and update the README with the service's name and purpose.
 - Keep this file in the new repository so agents can follow the same defaults. Add service-specific instructions when the project needs them.
+- This file is the single source of agent instructions. `CLAUDE.md` only imports it with `@AGENTS.md`, so Claude Code and agents that read `AGENTS.md` follow the same rules. Put new instructions here, not in `CLAUDE.md`.
+- Write `README.md` for human readers: what the service does and how to set it up, configure, and run it. Keep agent instructions out of it and put them in this file.
 
 ## Package layout
 

@@ -36,13 +36,13 @@ Provide configuration through the process environment. On `SIGINT` or `SIGTERM`,
 
 ## Start a new repository
 
-Copy `.air.toml`, `.gitignore`, `AGENTS.md`, `README.md`, `main.go`, `server.go`, `go.mod`, `go.sum`, and the `internal/` and `migrations/` directories into the new repository. From that repository, set its module path.
+Copy `.air.toml`, `.gitignore`, `AGENTS.md`, `CLAUDE.md`, `README.md`, `main.go`, `server.go`, `go.mod`, `go.sum`, and the `internal/` and `migrations/` directories into the new repository. From that repository, set its module path.
 
 ```sh
 go mod edit -module=github.com/your-org/your-service
 ```
 
-Update Go imports that begin with `starter-echo/` to use the new module path. Update the README with the service's name and purpose, and keep `AGENTS.md` at the root.
+Update Go imports that begin with `starter-echo/` to use the new module path. Update the README with the service's name and purpose, and keep `AGENTS.md` and `CLAUDE.md` at the root.
 
 ## Layout
 
