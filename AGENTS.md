@@ -1,6 +1,6 @@
 # AGENTS.md
 
-This repository is the starter for new Go HTTP services using Echo v5. Use Go 1.25 or newer.
+This repository is the starter for new Go HTTP services using Echo v5. Use Go 1.27 or newer.
 
 ## Start a new service
 
@@ -51,6 +51,7 @@ This repository is the starter for new Go HTTP services using Echo v5. Use Go 1.
 
 ## JSON input and validation
 
+- Use Go's standard library `encoding/json/v2` for application JSON encoding and decoding, including HTTP request and response bodies.
 - For endpoints that accept a request body, accept JSON and decode it into a typed request struct. Use `json` tags for field names.
 - Use the JSON decoder for type checks. For example, a `float64` field accepts a JSON number and rejects a quoted string. Use `*float64` when validation needs to distinguish zero from a missing or null value.
 - Use `go-playground/validator/v10` for request field constraints. Add `validate` tags to request structs and call Echo's `c.Validate(&request)` explicitly after successful JSON decoding. Reuse the validator initialized at startup. Check business rules separately.

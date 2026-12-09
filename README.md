@@ -1,6 +1,6 @@
 # starter-echo
 
-A minimal HTTP service using Go 1.25 or newer and Echo v5.
+A minimal HTTP service using Go 1.27 or newer and Echo v5.
 
 ## Start the server
 
