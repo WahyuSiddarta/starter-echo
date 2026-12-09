@@ -8,5 +8,5 @@ import (
 
 // Health reports that the HTTP service is running.
 func Health(c *echo.Context) error {
-	return c.JSON(http.StatusOK, map[string]string{"status": "ok"})
+	return c.JSON(http.StatusOK, response{Status: statusOK, Data: map[string]string{"status": "ok"}})
 }

@@ -28,8 +28,9 @@ func main() {
 	logger := logging.New(settings.Logging)
 	echoLogger := slog.New(zapslog.NewHandler(logger.Core()))
 	router := echo.NewWithConfig(echo.Config{
-		Logger:    echoLogger,
-		Validator: helper.NewRequestValidator(),
+		Logger:           echoLogger,
+		Validator:        helper.NewRequestValidator(),
+		HTTPErrorHandler: controller.HandleHTTPError,
 	})
 	router.Use(logging.RequestID(), logging.RequestLogger(), middleware.Recover())
 	router.GET("/health", controller.Health)

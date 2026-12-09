@@ -4,7 +4,7 @@ This repository is the starter for new Go HTTP services using Echo v5. Use Go 1.
 
 ## Start a new service
 
-- Copy this starter into the new repository, including this file, `.gitignore`, `README.md`, `main.go`, `go.mod`, `go.sum`, and the `internal/` directory.
+- Copy this starter into the new repository, including this file, `.air.toml`, `.gitignore`, `README.md`, `main.go`, `go.mod`, `go.sum`, and the `internal/` directory.
 - Set the Go module path to the new repository's import path, update imports that start with `starter-echo/`, and update the README with the service's name and purpose.
 - Keep this file in the new repository so agents can follow the same defaults. Add service-specific instructions when the project needs them.
 
@@ -24,6 +24,12 @@ This repository is the starter for new Go HTTP services using Echo v5. Use Go 1.
 - When adding an environment variable, add its key to the local `.env` and ask the user for the correct value.
 - Update the bootstrap config checker in `internal/config` to parse and validate the new setting before startup uses it. Pass the validated setting to its consumer through the typed config.
 
+## API responses
+
+- Use the shared JSON response type in `internal/controller`. Set `status` to `OK` for success, `ERR` for failure, or `WARN` for a result with a warning.
+- Put payloads and structured error details inside `data`. Send `data: null` when there is no payload. Use the optional `message` only when there is useful text for the client.
+- Use the appropriate HTTP status code. Return errors through the centralized Echo error handler when they do not need endpoint-specific response data.
+
 ## Request error logging
 
 - Models and helpers return errors to their callers. Wrap an error with operation context when it helps identify what failed.
@@ -40,7 +46,7 @@ This repository is the starter for new Go HTTP services using Echo v5. Use Go 1.
 ## Work on a service
 
 - Register routes and middleware with Echo. Keep handlers focused on HTTP concerns and move business logic into separate functions or packages as it grows.
-- Keep `GET /health` independent of databases and external services. It returns HTTP 200 with `{"status":"ok"}`.
+- Keep `GET /health` independent of databases and external services. It returns HTTP 200 with `{"status":"OK","data":{"status":"ok"}}`.
 - Preserve the `PORT` environment variable and default port `8080` unless the service has a different requirement.
 - Keep changes focused. Reuse existing packages and helpers, and add dependencies or directories when the service needs them.
 - Format Go code with `gofmt`. Prefer source inspection and checks that need no downloads or build caches.

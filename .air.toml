@@ -1,0 +1,18 @@
+root = "."
+tmp_dir = ".air"
+env_files = [".env"]
+
+[build]
+cmd = "go build -o ./.air/server ."
+entrypoint = ["./.air/server"]
+include_ext = ["go"]
+include_file = [".env", "go.mod", "go.sum"]
+exclude_dir = [".air", "bin", "vendor"]
+exclude_regex = ['_test\.go$']
+
+[build.windows]
+cmd = "go build -o ./.air/server.exe ."
+entrypoint = ['.air\server.exe']
+
+[misc]
+clean_on_exit = true

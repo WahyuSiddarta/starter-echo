@@ -8,6 +8,7 @@
 /starter-echo
 /starter-echo.exe
 /bin/
+/.air/
 *.test
 /coverage.out
 /coverage.html
