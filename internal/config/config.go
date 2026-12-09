@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
 	"go.uber.org/zap/zapcore"
 )
 
@@ -14,6 +15,8 @@ type Config struct {
 	Port     int
 	Logging  Logging
 	Telegram Telegram
+	Database *pgx.ConnConfig
+	JWTKey   []byte
 }
 
 // Logging holds the startup settings for the JSON logger.
@@ -45,10 +48,24 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 
+	database, err := loadDatabase()
+	if err != nil {
+		return Config{}, err
+	}
+	jwtKey, err := loadJWTKey()
+	if err != nil {
+		return Config{}, err
+	}
+	if len(jwtKey) > 0 && database == nil {
+		return Config{}, errors.New("DATABASE_URL is required when JWT_SECRET is configured")
+	}
+
 	return Config{
 		Port:     int(port),
 		Logging:  Logging{Level: level, SamplePercent: percent},
 		Telegram: telegram,
+		Database: database,
+		JWTKey:   jwtKey,
 	}, nil
 }
 

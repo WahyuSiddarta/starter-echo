@@ -47,12 +47,15 @@ func RequestLogger() echo.MiddlewareFunc {
 				slog.String("user_agent", values.UserAgent),
 				slog.String("remote_ip", values.RemoteIP),
 			}
-			if values.Error != nil || values.Status >= http.StatusInternalServerError {
+			serverFailure := values.Status >= http.StatusInternalServerError
+			if values.Error != nil {
+				code := echo.StatusCode(values.Error)
+				serverFailure = serverFailure || code < http.StatusBadRequest || code >= http.StatusInternalServerError
+				attrs = append(attrs, slog.String("error", values.Error.Error()))
+			}
+			if serverFailure {
 				level = slog.LevelError
 				message = "REQUEST_ERROR"
-			}
-			if values.Error != nil {
-				attrs = append(attrs, slog.String("error", values.Error.Error()))
 			}
 			c.Logger().LogAttrs(c.Request().Context(), level, message, attrs...)
 			return nil

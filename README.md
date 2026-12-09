@@ -36,7 +36,7 @@ Provide configuration through the process environment. On `SIGINT` or `SIGTERM`,
 
 ## Start a new repository
 
-Copy `.air.toml`, `.gitignore`, `AGENTS.md`, `README.md`, `main.go`, `server.go`, `go.mod`, `go.sum`, and the `internal/` directory into the new repository. From that repository, set its module path.
+Copy `.air.toml`, `.gitignore`, `AGENTS.md`, `README.md`, `main.go`, `server.go`, `go.mod`, `go.sum`, and the `internal/` and `migrations/` directories into the new repository. From that repository, set its module path.
 
 ```sh
 go mod edit -module=github.com/your-org/your-service
@@ -50,10 +50,10 @@ Update Go imports that begin with `starter-echo/` to use the new module path. Up
 - `server.go` runs the HTTP server and coordinates graceful shutdown.
 - `internal/background/` runs detached jobs and drains them at shutdown.
 - `internal/config/` loads and validates startup settings from the environment.
-- `internal/controller/` contains Echo handlers.
+- `internal/controller/` owns Echo handlers and their business workflows.
 - `internal/helper/` is for shared utilities.
-- `internal/model/` is for domain types.
-- `internal/database/` is for database settings and connection setup.
+- `internal/model/` owns domain types and queries. Startup injects the shared `*sqlx.DB` once into `model.Models`.
+- `internal/database/` opens the shared `sqlx` pool using the pgx PostgreSQL driver.
 - `internal/logging/` owns Zap setup, sampling, and request logging.
 - `internal/middleware/` contains request middleware, including panic recovery.
 - `internal/router/` configures Echo and registers routes and middleware.
@@ -91,6 +91,34 @@ On shutdown, the queue stops accepting messages and workers drain accepted messa
 The panic log includes the matched route, concrete URL path, HTTP method and status, request ID, panic error, and the current goroutine's stack. The path excludes the query string. The log also records whether the response had already been committed. If the response is still writable, the API returns HTTP 500 with `status: ERR` and `data.code: PANIC_RECOVERED`. Ordinary handler errors use the standard HTTP error path.
 
 If Telegram is configured, the recovery middleware queues an alert with the route pattern, request ID, HTTP status, and a bounded stack trace. The panic error text stays in the application log. It logs a queueing failure and continues sending the HTTP response.
+
+## Rate limiting
+
+Use `middleware.GlobalRateLimiter(&rate, &burst)` on public routes or route groups. The rate counts requests per minute and the burst sets the bucket capacity. The public limiter uses Echo's client IP extractor, which defaults to the direct peer. Configure a trusted proxy extractor explicitly if deploying behind a proxy.
+
+For authenticated routes, call `middleware.RateLimiterMiddleware(&rate, &burst, window, subject)` after authentication. The `subject` function returns the verified caller's stable identifier. Give each route group its own middleware instance when it needs an independent budget.
+
+An exhausted bucket returns the standard HTTP 429 error response, rate-limit headers, and `Retry-After`. Buckets are local to the process. The starter leaves the policy and route selection to each service.
+
+## PostgreSQL authentication
+
+Set `DATABASE_URL` to your PostgreSQL URL and `JWT_SECRET` to 32 random bytes encoded as 64 hexadecimal characters. You can generate a secret with `openssl rand -hex 32`. The app creates one shared PostgreSQL pool whenever `DATABASE_URL` is set. Set `JWT_SECRET` to enable auth routes, which receive the same shared models. Startup validates both settings.
+
+Apply the schema to your configured development database before using the auth endpoints.
+
+```sh
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 --single-transaction -f migrations/001_create_users.sql
+```
+
+Export `DATABASE_URL` in the terminal where you run the migration. Air reads it from `.env` when running the app.
+
+| Endpoint | Input | Result |
+| --- | --- | --- |
+| `POST /auth/register` | JSON with `email` and `password` | HTTP 201 with the public user under `data` |
+| `POST /auth/login` | JSON with `email` and `password` | HTTP 200 with `data.access_token`, `data.token_type`, and `data.expires_in` |
+| `GET /auth/me` | `Authorization: Bearer <access_token>` | HTTP 200 with the authenticated user under `data` |
+
+Registration requires a password of 15 to 128 characters. The app hashes it with Argon2id and assigns a UUIDv7 `user_id`. Login issues a 15-minute JWT with that ID as `sub`. The private endpoint validates the signature, issuer, audience, expiration, and subject. Registration and login each have a separate per-IP rate limit.
 
 ## API responses
 

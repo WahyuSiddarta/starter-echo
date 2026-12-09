@@ -51,6 +51,7 @@ func TestRecoverAlertsAndKeepsServing(t *testing.T) {
 	}
 
 	var logEntry struct {
+		Level     string `json:"level"`
 		Route     string `json:"route"`
 		Path      string `json:"path"`
 		Method    string `json:"method"`
@@ -62,7 +63,7 @@ func TestRecoverAlertsAndKeepsServing(t *testing.T) {
 	if err := json.NewDecoder(&logs).Decode(&logEntry); err != nil {
 		t.Fatalf("decode panic log: %v", err)
 	}
-	if logEntry.Route != "/panic/:id" || logEntry.Path != "/panic/42" || logEntry.Method != http.MethodGet ||
+	if logEntry.Level != "ERROR" || logEntry.Route != "/panic/:id" || logEntry.Path != "/panic/42" || logEntry.Method != http.MethodGet ||
 		logEntry.RequestID != "test-request" || logEntry.Status != http.StatusInternalServerError ||
 		!strings.Contains(logEntry.Error, "private panic detail") || !strings.Contains(logEntry.Stack, "goroutine") {
 		t.Errorf("unexpected panic log: %+v", logEntry)
@@ -72,6 +73,12 @@ func TestRecoverAlertsAndKeepsServing(t *testing.T) {
 	handler.ServeHTTP(reply, httptest.NewRequest(http.MethodGet, "/ordinary-error", nil))
 	if reply.Code != http.StatusBadRequest || len(alerts) != 1 {
 		t.Fatalf("ordinary error response = %d, alerts = %d", reply.Code, len(alerts))
+	}
+	if err := json.NewDecoder(&logs).Decode(&logEntry); err != nil {
+		t.Fatalf("decode client error log: %v", err)
+	}
+	if logEntry.Level != "INFO" || logEntry.Status != http.StatusBadRequest {
+		t.Errorf("client error log level = %q, status = %d", logEntry.Level, logEntry.Status)
 	}
 
 	reply = httptest.NewRecorder()

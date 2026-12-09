@@ -4,7 +4,7 @@ This repository is the starter for new Go HTTP services using Echo v5. Use Go 1.
 
 ## Start a new service
 
-- Copy this starter into the new repository, including this file, `.air.toml`, `.gitignore`, `README.md`, `main.go`, `server.go`, `go.mod`, `go.sum`, and the `internal/` directory.
+- Copy this starter into the new repository, including this file, `.air.toml`, `.gitignore`, `README.md`, `main.go`, `server.go`, `go.mod`, `go.sum`, and the `internal/` and `migrations/` directories.
 - Set the Go module path to the new repository's import path, update imports that start with `starter-echo/`, and update the README with the service's name and purpose.
 - Keep this file in the new repository so agents can follow the same defaults. Add service-specific instructions when the project needs them.
 
@@ -15,13 +15,19 @@ This repository is the starter for new Go HTTP services using Echo v5. Use Go 1.
 - `internal/router` configures Echo and registers routes and middleware.
 - `internal/background` runs detached in-process jobs using the shared application runner.
 - `internal/config` owns process environment reads, defaults, parsing, and startup validation. Default unset variables and reject blank or invalid required values. Pass typed settings to consumers.
-- `internal/controller` contains Echo handlers and their request and response types.
+- `internal/controller` owns HTTP handlers, request and response types, and the business workflow for each endpoint.
 - `internal/helper` contains small shared utilities that do not depend on controllers, models, or database connections.
-- `internal/model` contains domain types.
-- `internal/database` owns database settings, connection setup, and pool configuration. Read settings at startup and reuse the initialized database pool.
+- `internal/model` owns domain types and PostgreSQL queries. Inject the shared `*sqlx.DB` once with `model.New(db)` and use the resulting `*model.Models` receiver for new models.
+- `internal/database` opens the shared `sqlx` pool using the pgx PostgreSQL driver. Initialize it from the shared `DATABASE_URL` setting before wiring features that use it. Startup passes it to the model package and closes it after shutdown drains.
 - `internal/telegram` sends bot messages through a fixed worker pool and a shared Resty client. Submit messages with `Pool.Enqueue` and handle queue-full and shutdown errors.
-- `internal/logging` owns Zap setup, sampling, and request logging. Use one Zap core for JSON logs to stdout, with the `zapslog` adapter for Echo and HTTP server logs. Sample only logs below error level. Log HTTP 5xx responses at error level.
-- `internal/middleware` owns request middleware, including panic recovery. Put Echo JWT verification middleware here when authentication is required. Use `internal/auth` if the service needs shared token issuance or claims logic. Keep these packages in the service's Go module.
+- `internal/logging` owns Zap setup, sampling, and request logging. Use one Zap core for JSON logs to stdout, with the `zapslog` adapter for Echo and HTTP server logs. Sample only logs below error level. Log ordinary HTTP 4xx responses at info level and server failures at error level.
+- `internal/middleware` owns request middleware, including panic recovery. Put Echo JWT verification middleware here when authentication is required. Keep shared JWT signing and verification helpers in `internal/helper`.
+
+## Authentication
+
+- Store users in PostgreSQL with a UUIDv7 `user_id`. Use that ID as the JWT `sub` and derive the caller identity from the verified token.
+- Hash passwords with Argon2id and unique random salts. Keep password verifiers out of public models and responses.
+- Verify signature, issuer, audience, expiration, and subject before entering authenticated handlers.
 
 ## New environment variables
 
@@ -59,7 +65,7 @@ This repository is the starter for new Go HTTP services using Echo v5. Use Go 1.
 
 ## Work on a service
 
-- Register routes and middleware with Echo. Keep handlers focused on HTTP concerns and move business logic into separate functions or packages as it grows.
+- Register routes and middleware with Echo. Keep endpoint business logic in `internal/controller`. Use controller functions to keep long handlers readable.
 - Keep `GET /health` independent of databases and external services. It returns HTTP 200 with `{"status":"OK","data":{"status":"ok"}}`.
 - Preserve the `PORT` environment variable and default port `8080` unless the service has a different requirement.
 - Keep changes focused. Reuse existing packages and helpers, and add dependencies or directories when the service needs them.
