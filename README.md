@@ -96,7 +96,7 @@ If Telegram is configured, the recovery middleware queues an alert with the rout
 
 Use `middleware.GlobalRateLimiter(&rate, &burst)` on public routes or route groups. The rate counts requests per minute and the burst sets the bucket capacity. The public limiter uses Echo's client IP extractor, which defaults to the direct peer. Configure a trusted proxy extractor explicitly if deploying behind a proxy.
 
-For authenticated routes, call `middleware.RateLimiterMiddleware(&rate, &burst, window, subject)` after authentication. The `subject` function returns the verified caller's stable identifier. Give each route group its own middleware instance when it needs an independent budget.
+For authenticated routes, call `middleware.RateLimiterMiddleware(&rate, &burst, window, middleware.UserID)` after `middleware.RequireJWT(tokens)`. The rate limiter uses the verified caller's UUIDv7. Give each route group its own middleware instance when it needs an independent budget.
 
 An exhausted bucket returns the standard HTTP 429 error response, rate-limit headers, and `Retry-After`. Buckets are local to the process. The starter leaves the policy and route selection to each service.
 
@@ -118,7 +118,7 @@ Export `DATABASE_URL` in the terminal where you run the migration. Air reads it 
 | `POST /auth/login` | JSON with `email` and `password` | HTTP 200 with `data.access_token`, `data.token_type`, and `data.expires_in` |
 | `GET /auth/me` | `Authorization: Bearer <access_token>` | HTTP 200 with the authenticated user under `data` |
 
-Registration requires a password of 15 to 128 characters. The app hashes it with Argon2id and assigns a UUIDv7 `user_id`. Login issues a 15-minute JWT with that ID as `sub`. The private endpoint validates the signature, issuer, audience, expiration, and subject. Registration and login each have a separate per-IP rate limit.
+Registration requires a password of 15 to 128 characters. The app hashes it with Argon2id and assigns a UUIDv7 `user_id`. Login issues a 15-minute JWT with that ID as `sub`. The JWT middleware validates the signature, issuer, audience, expiration, and subject before protected handlers run. Those handlers read the verified user ID with `middleware.UserID(c)`. Registration and login each have a separate per-IP rate limit.
 
 ## API responses
 

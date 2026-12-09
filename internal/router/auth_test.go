@@ -45,6 +45,7 @@ func TestRegisterLoginAndAuthenticatedUser(t *testing.T) {
 		req := httptest.NewRequest(method, path, strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Authorization", authorization)
+		req.Header.Set("X-User-ID", uuid.NewV7().String())
 		result := httptest.NewRecorder()
 		e.ServeHTTP(result, req)
 		if result.Code != want {

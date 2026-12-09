@@ -101,7 +101,7 @@ func (h *Controller) Login(c *echo.Context) error {
 }
 
 func (h *Controller) Me(c *echo.Context) error {
-	user, err := h.models.UserByID(c.Request().Context(), middleware.AuthSubject(c))
+	user, err := h.models.UserByID(c.Request().Context(), middleware.UserID(c))
 	if errors.Is(err, model.ErrUserNotFound) {
 		return echo.ErrUnauthorized
 	}

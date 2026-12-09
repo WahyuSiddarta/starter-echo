@@ -15,19 +15,28 @@ This repository is the starter for new Go HTTP services using Echo v5. Use Go 1.
 - `internal/router` configures Echo and registers routes and middleware.
 - `internal/background` runs detached in-process jobs using the shared application runner.
 - `internal/config` owns process environment reads, defaults, parsing, and startup validation. Default unset variables and reject blank or invalid required values. Pass typed settings to consumers.
-- `internal/controller` owns HTTP handlers, request and response types, and endpoint business workflows. Construct one `*controller.Controller` at startup and register handler methods on it.
+- `internal/controller` owns HTTP handlers, request and response types, and endpoint business workflows.
 - `internal/helper` contains small shared utilities that do not depend on controllers, models, or database connections.
-- `internal/model` owns domain types and PostgreSQL queries. Inject the shared `*sqlx.DB` once with `model.New(db)` and use the resulting `*model.Models` receiver for new models. Pass that concrete instance to the shared controller at startup.
-- `internal/database` opens the shared `sqlx` pool using the pgx PostgreSQL driver. Initialize it from the shared `DATABASE_URL` setting before wiring features that use it. Startup passes it to the model package and closes it after shutdown drains.
+- `internal/model` owns domain types and PostgreSQL queries.
+- `internal/database` opens and configures the `sqlx` pool using the pgx PostgreSQL driver.
 - `internal/telegram` sends bot messages through a fixed worker pool and a shared Resty client. Submit messages with `Pool.Enqueue` and handle queue-full and shutdown errors.
 - `internal/logging` owns Zap setup, sampling, and request logging. Use one Zap core for JSON logs to stdout, with the `zapslog` adapter for Echo and HTTP server logs. Sample only logs below error level. Log ordinary HTTP 4xx responses at info level and server failures at error level.
 - `internal/middleware` owns request middleware, including panic recovery. Put Echo JWT verification middleware here when authentication is required. Keep shared JWT signing and verification helpers in `internal/helper`.
+
+## Shared dependencies and traceability
+
+- Initialize one application-wide `*sqlx.DB` from `DATABASE_URL` in startup, before wiring features. Inject it once with `model.New(db)` and close it after shutdown drains. Give features such as auth access through the same shared models.
+- Add model queries as methods on the shared `*model.Models` receiver. Use PostgreSQL column types and bound parameters directly. Add SQL casts only when the query requires a type conversion.
+- Construct one `*controller.Controller` at startup with `controller.New`. Add handlers in feature-specific files as methods on that shared receiver. Route groups register those methods on the same instance.
+- Call the concrete `*model.Models` methods from controllers so Go to Definition leads to the query implementation. For route tests that need database access, exercise the real model with a mocked SQL connection.
+- Keep endpoint workflows, including registration and login, in the controller package. Put reusable JWT operations in `internal/helper`, request verification in `internal/middleware`, and SQL in `internal/model`.
 
 ## Authentication
 
 - Store users in PostgreSQL with a UUIDv7 `user_id`. Use that ID as the JWT `sub` and derive the caller identity from the verified token.
 - Hash passwords with Argon2id and unique random salts. Keep password verifiers out of public models and responses.
-- Verify signature, issuer, audience, expiration, and subject before entering authenticated handlers.
+- Apply `middleware.RequireJWT(tokens)` to every route or route group that uses the authenticated user's identity. Run it before any other middleware that needs the user ID.
+- Let the guard verify the signature, issuer, audience, expiration, and UUIDv7 subject and store the verified `user_id` in the Echo request context. In protected code, read it directly with `middleware.UserID(c)`. The guard handles missing and invalid credentials before the handler runs.
 
 ## New environment variables
 
