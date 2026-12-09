@@ -11,8 +11,9 @@ import (
 
 // Config holds the validated startup settings for the service.
 type Config struct {
-	Port    int
-	Logging Logging
+	Port     int
+	Logging  Logging
+	Telegram Telegram
 }
 
 // Logging holds the startup settings for the JSON logger.
@@ -39,9 +40,15 @@ func Load() (Config, error) {
 		return Config{}, errors.New("LOG_SAMPLE_PERCENT must be an integer from 0 to 100")
 	}
 
+	telegram, err := loadTelegram()
+	if err != nil {
+		return Config{}, err
+	}
+
 	return Config{
-		Port:    int(port),
-		Logging: Logging{Level: level, SamplePercent: percent},
+		Port:     int(port),
+		Logging:  Logging{Level: level, SamplePercent: percent},
+		Telegram: telegram,
 	}, nil
 }
 

@@ -9,6 +9,15 @@ include_ext = ["go"]
 include_file = [".env", "go.mod", "go.sum"]
 exclude_dir = [".air", "bin", "vendor"]
 exclude_regex = ['_test\.go$']
+send_interrupt = true
+kill_delay = "12s"
+
+# Replace Air's launcher shell so it waits for the application process to exit.
+[build.darwin]
+full_bin = "exec ./.air/server"
+
+[build.linux]
+full_bin = "exec ./.air/server"
 
 [build.windows]
 cmd = "go build -o ./.air/server.exe ."

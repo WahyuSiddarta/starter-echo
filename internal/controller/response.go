@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/labstack/echo/v5"
+	echomiddleware "github.com/labstack/echo/v5/middleware"
 )
 
 type responseStatus string
@@ -23,15 +24,23 @@ type response struct {
 
 // HandleHTTPError writes the standard API error response.
 func HandleHTTPError(c *echo.Context, err error) {
-	resp, code := echo.ResolveResponseStatus(c.Response(), err)
+	_, recovered := err.(*echomiddleware.PanicStackError)
+	httpStatusErr := err
+	if recovered {
+		httpStatusErr = echo.ErrInternalServerError
+	}
+	resp, code := echo.ResolveResponseStatus(c.Response(), httpStatusErr)
 	if resp != nil && resp.Committed {
 		return
 	}
 
-	message := http.StatusText(code)
+	result := response{Status: statusErr, Message: http.StatusText(code)}
 	var httpErr *echo.HTTPError
-	if code < http.StatusInternalServerError && errors.As(err, &httpErr) && httpErr.Message != "" {
-		message = httpErr.Message
+	switch {
+	case recovered:
+		result.Data = map[string]string{"code": "PANIC_RECOVERED"}
+	case code < http.StatusInternalServerError && errors.As(err, &httpErr) && httpErr.Message != "":
+		result.Message = httpErr.Message
 	}
 
 	headers := c.Response().Header()
@@ -43,7 +52,7 @@ func HandleHTTPError(c *echo.Context, err error) {
 	if c.Request().Method == http.MethodHead {
 		writeErr = c.NoContent(code)
 	} else {
-		writeErr = c.JSON(code, response{Status: statusErr, Message: message})
+		writeErr = c.JSON(code, result)
 	}
 	if writeErr != nil {
 		c.Logger().ErrorContext(c.Request().Context(), "failed to write error response", "error", writeErr)

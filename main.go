@@ -7,15 +7,14 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/labstack/echo/v5"
-	"github.com/labstack/echo/v5/middleware"
 	"go.uber.org/zap"
 	"go.uber.org/zap/exp/zapslog"
 
+	"starter-echo/internal/background"
 	"starter-echo/internal/config"
-	"starter-echo/internal/controller"
-	"starter-echo/internal/helper"
 	"starter-echo/internal/logging"
+	"starter-echo/internal/router"
+	"starter-echo/internal/telegram"
 )
 
 func main() {
@@ -26,25 +25,28 @@ func main() {
 	}
 
 	logger := logging.New(settings.Logging)
-	echoLogger := slog.New(zapslog.NewHandler(logger.Core()))
-	router := echo.NewWithConfig(echo.Config{
-		Logger:           echoLogger,
-		Validator:        helper.NewRequestValidator(),
-		HTTPErrorHandler: controller.HandleHTTPError,
-	})
-	router.Use(logging.RequestID(), logging.RequestLogger(), middleware.Recover())
-	router.GET("/health", controller.Health)
+	jobs := background.New(logger)
+	var telegramPool *telegram.Pool
+	var enqueuePanicAlert func(string) error
+	if settings.Telegram.BotToken != "" {
+		telegramPool, err = telegram.NewPool(settings.Telegram, jobs, logger)
+		if err != nil {
+			logger.Error("Failed to start Telegram worker pool", zap.Error(err))
+			os.Exit(1)
+		}
+		enqueuePanicAlert = telegramPool.Enqueue
+	}
 
+	echoLogger := slog.New(zapslog.NewHandler(logger.Core()))
 	server := &http.Server{
 		Addr:              ":" + strconv.Itoa(settings.Port),
-		Handler:           router,
+		Handler:           router.New(echoLogger, enqueuePanicAlert),
 		ReadHeaderTimeout: 5 * time.Second,
 		ErrorLog:          slog.NewLogLogger(echoLogger.Handler(), slog.LevelError),
 	}
 
-	logger.Info("HTTP server listening", zap.String("addr", server.Addr))
-	if err := server.ListenAndServe(); err != nil {
-		logger.Error("HTTP server stopped", zap.Error(err))
+	if err := runHTTPServer(server, jobs, telegramPool, logger); err != nil {
+		logger.Error("Application stopped with an error", zap.Error(err))
 		os.Exit(1)
 	}
 }

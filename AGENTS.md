@@ -4,20 +4,24 @@ This repository is the starter for new Go HTTP services using Echo v5. Use Go 1.
 
 ## Start a new service
 
-- Copy this starter into the new repository, including this file, `.air.toml`, `.gitignore`, `README.md`, `main.go`, `go.mod`, `go.sum`, and the `internal/` directory.
+- Copy this starter into the new repository, including this file, `.air.toml`, `.gitignore`, `README.md`, `main.go`, `server.go`, `go.mod`, `go.sum`, and the `internal/` directory.
 - Set the Go module path to the new repository's import path, update imports that start with `starter-echo/`, and update the README with the service's name and purpose.
 - Keep this file in the new repository so agents can follow the same defaults. Add service-specific instructions when the project needs them.
 
 ## Package layout
 
-- `main.go` loads validated configuration, then wires dependencies, routes, and middleware.
-- `internal/config` owns process environment reads, defaults, parsing, and startup validation. Default unset variables and reject blank or invalid values. Pass typed settings to consumers.
+- `main.go` loads validated configuration and wires application dependencies.
+- `server.go` runs the HTTP server and coordinates graceful shutdown.
+- `internal/router` configures Echo and registers routes and middleware.
+- `internal/background` runs detached in-process jobs using the shared application runner.
+- `internal/config` owns process environment reads, defaults, parsing, and startup validation. Default unset variables and reject blank or invalid required values. Pass typed settings to consumers.
 - `internal/controller` contains Echo handlers and their request and response types.
 - `internal/helper` contains small shared utilities that do not depend on controllers, models, or database connections.
 - `internal/model` contains domain types.
 - `internal/database` owns database settings, connection setup, and pool configuration. Read settings at startup and reuse the initialized database pool.
+- `internal/telegram` sends bot messages through a fixed worker pool and a shared Resty client. Submit messages with `Pool.Enqueue` and handle queue-full and shutdown errors.
 - `internal/logging` owns Zap setup, sampling, and request logging. Use one Zap core for JSON logs to stdout, with the `zapslog` adapter for Echo and HTTP server logs. Sample only logs below error level. Log HTTP 5xx responses at error level.
-- When authentication is required, put Echo JWT verification middleware in `internal/middleware`. Use `internal/auth` if the service needs shared token issuance or claims logic. Keep these packages in the service's Go module.
+- `internal/middleware` owns request middleware, including panic recovery. Put Echo JWT verification middleware here when authentication is required. Use `internal/auth` if the service needs shared token issuance or claims logic. Keep these packages in the service's Go module.
 
 ## New environment variables
 
@@ -30,11 +34,20 @@ This repository is the starter for new Go HTTP services using Echo v5. Use Go 1.
 - Put payloads and structured error details inside `data`. Send `data: null` when there is no payload. Use the optional `message` only when there is useful text for the client.
 - Use the appropriate HTTP status code. Return errors through the centralized Echo error handler when they do not need endpoint-specific response data.
 
+## Graceful shutdown
+
+- Handle `SIGINT` and `SIGTERM` in the application. Stop accepting HTTP connections and allow in-flight requests to finish within a bounded shutdown deadline. Close remaining connections if the deadline expires.
+- Pass the shared `background.Runner` from startup to controllers and other packages that need to detach work. Call `Start` and handle submission errors. Jobs use the supplied job context for cancellable calls. Capture only the values they need from requests, such as IDs or copied input.
+- Close the Telegram queue to new messages before waiting for background jobs to drain.
+- Stop accepting background jobs during shutdown and drain them within the same deadline as HTTP requests. Cancel remaining jobs at the deadline. As dependencies are added, keep shared resources available during the drain and close them after work stops.
+- Use Air for local development. Run the compiled binary directly in production and give it enough time to handle the shutdown signal.
+
 ## Request error logging
 
 - Models and helpers return errors to their callers. Wrap an error with operation context when it helps identify what failed.
 - Return controller errors for the request logger to record once. Use `c.Logger()` for errors the controller handles locally and needs to record.
 - The request logger and `c.Logger()` include the matched route pattern and request ID automatically.
+- Recover request panics in middleware, log the request path without its query string, HTTP status, panic error, and the current goroutine's stack. Return the panic to the central HTTP error handler. If Telegram is configured, enqueue a bounded alert through the shared pool. Leave committed responses intact.
 
 ## JSON input and validation
 
