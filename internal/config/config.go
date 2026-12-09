@@ -17,6 +17,8 @@ type Config struct {
 	Telegram Telegram
 	Database *pgx.ConnConfig
 	JWTKey   []byte
+	// PasswordPepper is the secret HMAC key applied to passwords before Argon2id.
+	PasswordPepper []byte
 }
 
 // Logging holds the startup settings for the JSON logger.
@@ -59,13 +61,18 @@ func Load() (Config, error) {
 	if len(jwtKey) > 0 && database == nil {
 		return Config{}, errors.New("DATABASE_URL is required when JWT_SECRET is configured")
 	}
+	pepper, err := loadPasswordPepper(jwtKey)
+	if err != nil {
+		return Config{}, err
+	}
 
 	return Config{
-		Port:     int(port),
-		Logging:  Logging{Level: level, SamplePercent: percent},
-		Telegram: telegram,
-		Database: database,
-		JWTKey:   jwtKey,
+		Port:           int(port),
+		Logging:        Logging{Level: level, SamplePercent: percent},
+		Telegram:       telegram,
+		Database:       database,
+		JWTKey:         jwtKey,
+		PasswordPepper: pepper,
 	}, nil
 }
 

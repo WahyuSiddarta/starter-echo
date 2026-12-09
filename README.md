@@ -36,13 +36,21 @@ Provide configuration through the process environment. On `SIGINT` or `SIGTERM`,
 
 ## Start a new repository
 
-Copy `.air.toml`, `.gitignore`, `AGENTS.md`, `CLAUDE.md`, `README.md`, `main.go`, `server.go`, `go.mod`, `go.sum`, and the `internal/` and `migrations/` directories into the new repository. From that repository, set its module path.
+From this repository, run the script with the new directory and the new Go module path.
 
 ```sh
-go mod edit -module=github.com/your-org/your-service
+scripts/new-service.sh ../billing github.com/your-org/billing
 ```
 
-Update Go imports that begin with `starter-echo/` to use the new module path. Update the README with the service's name and purpose, and keep `AGENTS.md` and `CLAUDE.md` at the root.
+The script copies the starter's files, including uncommitted changes but not ignored files such as `.env`. In the copy, it:
+
+- sets the module path and rewrites imports,
+- names the binary, README title, and JWT issuer and audience after the last part of the module path (`billing`),
+- writes a new `.env` with fresh `JWT_SECRET` and `PASSWORD_PEPPER` values, with auth commented out until you set `DATABASE_URL`,
+- removes this section, the starter-only agent instructions, and the script itself,
+- runs `git init` on the `main` branch.
+
+It makes no commit and downloads nothing. Afterwards, describe the service at the top of its README, review the files, and make the first commit. Add a remote with `git remote add origin <url>` when the repository exists on your Git host.
 
 ## Layout
 
@@ -102,7 +110,7 @@ An exhausted bucket returns the standard HTTP 429 error response, rate-limit hea
 
 ## PostgreSQL authentication
 
-Set `DATABASE_URL` to your PostgreSQL URL and `JWT_SECRET` to 32 random bytes encoded as 64 hexadecimal characters. You can generate a secret with `openssl rand -hex 32`. The app creates one shared PostgreSQL pool whenever `DATABASE_URL` is set. Set `JWT_SECRET` to enable auth routes, which receive the same shared models. Startup validates both settings.
+Set `DATABASE_URL` to your PostgreSQL URL and `JWT_SECRET` to 32 random bytes encoded as 64 hexadecimal characters. You can generate a secret with `openssl rand -hex 32`. The app creates one shared PostgreSQL pool whenever `DATABASE_URL` is set. Set `JWT_SECRET` to enable auth routes, which receive the same shared models. Auth also requires `PASSWORD_PEPPER`, a second, different secret in the same format (`openssl rand -hex 32`). Startup validates all three settings.
 
 Apply the schema to your configured development database before using the auth endpoints.
 
@@ -118,7 +126,7 @@ Export `DATABASE_URL` in the terminal where you run the migration. Air reads it 
 | `POST /auth/login` | JSON with `email` and `password` | HTTP 200 with `data.access_token`, `data.token_type`, and `data.expires_in` |
 | `GET /auth/me` | `Authorization: Bearer <access_token>` | HTTP 200 with the authenticated user under `data` |
 
-Registration requires a password of 15 to 128 characters. The app hashes it with Argon2id and assigns a UUIDv7 `user_id`. Login issues a 15-minute JWT with that ID as `sub`. The JWT middleware validates the signature, issuer, audience, expiration, and subject before protected handlers run. Those handlers read the verified user ID with `middleware.UserID(c)`. Registration and login each have a separate per-IP rate limit.
+Registration requires a password of 15 to 128 characters. The app keys the password with `PASSWORD_PEPPER` using HMAC-SHA256, hashes the result with Argon2id and a random per-user salt, and assigns a UUIDv7 `user_id`. The pepper stays out of the database, so a leaked database alone does not allow offline password guessing. Keep the pepper safe and stable: changing or losing it makes every stored password fail to verify. Login issues a 15-minute JWT with that ID as `sub`. The JWT middleware validates the signature, issuer, audience, expiration, and subject before protected handlers run. Those handlers read the verified user ID with `middleware.UserID(c)`. Registration and login each have a separate per-IP rate limit.
 
 ## API responses
 

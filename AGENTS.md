@@ -4,9 +4,12 @@ This repository is the starter for new Go HTTP services using Echo v5. Use Go 1.
 
 ## Start a new service
 
-- Copy this starter into the new repository, including this file, `CLAUDE.md`, `.air.toml`, `.gitignore`, `README.md`, `main.go`, `server.go`, `go.mod`, `go.sum`, and the `internal/` and `migrations/` directories.
-- Set the Go module path to the new repository's import path, update imports that start with `starter-echo/`, and update the README with the service's name and purpose.
-- Keep this file in the new repository so agents can follow the same defaults. Add service-specific instructions when the project needs them.
+- Create new services with `scripts/new-service.sh <target-dir> <module-path>`. It copies the starter, renames the module, imports, binary, and JWT issuer and audience, writes a fresh `.env` with new secrets, removes starter-only sections and the script itself, and runs `git init`.
+- When you change what a new service must rename or remove, update the script in the same change.
+
+## Agent instructions
+
+- Keep this file in each new service so agents follow the same defaults. Add service-specific instructions when the project needs them.
 - This file is the single source of agent instructions. `CLAUDE.md` only imports it with `@AGENTS.md`, so Claude Code and agents that read `AGENTS.md` follow the same rules. Put new instructions here, not in `CLAUDE.md`.
 - Write `README.md` for human readers: what the service does and how to set it up, configure, and run it. Keep agent instructions out of it and put them in this file.
 
@@ -36,7 +39,7 @@ This repository is the starter for new Go HTTP services using Echo v5. Use Go 1.
 ## Authentication
 
 - Store users in PostgreSQL with a UUIDv7 `user_id`. Use that ID as the JWT `sub` and derive the caller identity from the verified token.
-- Hash passwords with Argon2id and unique random salts. Keep password verifiers out of public models and responses.
+- Hash passwords with Argon2id and unique random salts. Key each password with the `PASSWORD_PEPPER` secret (HMAC-SHA256) before Argon2id, and keep the pepper out of the database and logs. Keep password verifiers out of public models and responses.
 - Apply `middleware.RequireJWT(tokens)` to every route or route group that uses the authenticated user's identity. Run it before any other middleware that needs the user ID.
 - Let the guard verify the signature, issuer, audience, expiration, and UUIDv7 subject and store the verified `user_id` in the Echo request context. In protected code, read it directly with `middleware.UserID(c)`. The guard handles missing and invalid credentials before the handler runs.
 

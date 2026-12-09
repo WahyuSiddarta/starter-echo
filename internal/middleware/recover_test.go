@@ -22,7 +22,7 @@ func TestRecoverAlertsAndKeepsServing(t *testing.T) {
 	handler := router.New(logger, func(text string) error {
 		alerts = append(alerts, text)
 		return nil
-	}, controller.New(nil, nil), nil)
+	}, controller.New(nil, nil, nil), nil)
 	handler.GET("/panic/:id", func(*echo.Context) error {
 		panic(echo.NewHTTPError(http.StatusBadRequest, "private panic detail"))
 	})

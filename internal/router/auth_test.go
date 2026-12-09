@@ -37,7 +37,7 @@ func TestRegisterLoginAndAuthenticatedUser(t *testing.T) {
 	t.Cleanup(func() { db.Close() })
 	models := model.New(sqlx.NewDb(db, "pgx"))
 	tokens := helper.NewTokens(bytes.Repeat([]byte{1}, 32))
-	handlers := controller.New(models, tokens)
+	handlers := controller.New(models, tokens, bytes.Repeat([]byte{2}, 32))
 	e := router.New(slog.New(slog.NewTextHandler(io.Discard, nil)), nil, handlers, tokens)
 
 	request := func(method, path, body, authorization string, want int) []byte {

@@ -48,7 +48,7 @@ func run() int {
 	if len(settings.JWTKey) > 0 {
 		tokens = helper.NewTokens(settings.JWTKey)
 	}
-	handlers := controller.New(models, tokens)
+	handlers := controller.New(models, tokens, settings.PasswordPepper)
 	server := &http.Server{
 		Addr:              ":" + strconv.Itoa(settings.Port),
 		Handler:           router.New(echoLogger, telegramPool.Enqueue, handlers, tokens),
