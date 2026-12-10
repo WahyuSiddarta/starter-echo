@@ -161,6 +161,7 @@ The service loads and validates these process environment variables before initi
 | `PORT`               | `8080`  | Whole number from `1` to `65535` |
 | `LOG_LEVEL`          | `info`  | `debug`, `info`, `warn`, `error` |
 | `LOG_SAMPLE_PERCENT` | `10`    | Whole number from `0` to `100`   |
+| `LOG_SQL`            | `false` | `true` or `false`                |
 
 ## Logging
 
@@ -173,5 +174,7 @@ c.Logger().ErrorContext(c.Request().Context(), "failed to refresh cache", "error
 ```
 
 The controller logger already includes `route` and `request_id`.
+
+Set `LOG_SQL=true` to log every database statement while debugging locally. These lines are named `sql` and ignore `LOG_LEVEL` and `LOG_SAMPLE_PERCENT`: successful statements log at debug level, statements slower than 200 ms at warning level, and failures at error level. They include the SQL text and duration but never argument values. Leave it off in production, where PostgreSQL's `log_min_duration_statement` and `pg_stat_statements` are better tools for slow queries.
 
 Sampling applies independently to each enabled log below error level. Use `0` for error-only output or `100` to keep all logs allowed by the configured level. Error-level and higher logs always bypass sampling, including HTTP 5xx responses.

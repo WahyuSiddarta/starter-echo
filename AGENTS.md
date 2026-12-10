@@ -25,7 +25,7 @@ This repository is the starter for new Go HTTP services using Echo v5. Use Go 1.
 - `internal/model` owns domain types and PostgreSQL queries, written with the ant ORM (`github.com/skudra-go/ant`).
 - `internal/database` opens and configures the `database/sql` pool using the pgx PostgreSQL driver.
 - `internal/telegram` sends bot messages through a fixed worker pool and a shared Resty client. Submit messages with `Pool.Enqueue` and handle queue-full and shutdown errors.
-- `internal/logging` owns Zap setup, sampling, and request logging. Use one Zap core for JSON logs to stdout, with the `zapslog` adapter for Echo and HTTP server logs. Sample only logs below error level. Log ordinary HTTP 4xx responses at info level and server failures at error level.
+- `internal/logging` owns Zap setup, sampling, and request logging. Use one Zap core for JSON logs to stdout, with the `zapslog` adapter for Echo and HTTP server logs. Sample only logs below error level. When `LOG_SQL` is true, ant logs every statement through `logging.NewSQL`, an unsampled debug-level logger on the same stdout; never pass ant `LogValues`, so argument values stay out of logs. Log ordinary HTTP 4xx responses at info level and server failures at error level.
 - `internal/middleware` owns request middleware, including panic recovery. Put Echo JWT verification middleware here when authentication is required. Keep shared JWT signing and verification helpers in `internal/helper`.
 
 ## Shared dependencies and traceability

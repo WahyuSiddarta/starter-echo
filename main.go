@@ -37,7 +37,11 @@ func run() int {
 	if settings.Database != nil {
 		db := database.Open(settings.Database)
 		defer db.Close()
-		models, err = model.New(db)
+		var sqlLogger *slog.Logger
+		if settings.Logging.SQL {
+			sqlLogger = logging.NewSQL()
+		}
+		models, err = model.New(db, sqlLogger)
 		if err != nil {
 			logger.Error("Failed to initialize database models", zap.Error(err))
 			return 1

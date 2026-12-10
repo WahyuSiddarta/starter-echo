@@ -25,6 +25,8 @@ type Config struct {
 type Logging struct {
 	Level         zapcore.Level
 	SamplePercent int
+	// SQL logs every database statement, for local debugging.
+	SQL bool
 }
 
 // Load reads and validates the service's process environment.
@@ -43,6 +45,15 @@ func Load() (Config, error) {
 	percent, err := strconv.Atoi(envOrDefault("LOG_SAMPLE_PERCENT", "10"))
 	if err != nil || percent < 0 || percent > 100 {
 		return Config{}, errors.New("LOG_SAMPLE_PERCENT must be an integer from 0 to 100")
+	}
+
+	var logSQL bool
+	switch strings.ToLower(envOrDefault("LOG_SQL", "false")) {
+	case "true":
+		logSQL = true
+	case "false":
+	default:
+		return Config{}, errors.New("LOG_SQL must be true or false")
 	}
 
 	telegram, err := loadTelegram()
@@ -68,7 +79,7 @@ func Load() (Config, error) {
 
 	return Config{
 		Port:           int(port),
-		Logging:        Logging{Level: level, SamplePercent: percent},
+		Logging:        Logging{Level: level, SamplePercent: percent, SQL: logSQL},
 		Telegram:       telegram,
 		Database:       database,
 		JWTKey:         jwtKey,

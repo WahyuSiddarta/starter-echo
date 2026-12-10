@@ -66,6 +66,8 @@ cat >.env <<EOF
 PORT=8080
 LOG_LEVEL=info
 LOG_SAMPLE_PERCENT=10
+# Log every database statement while debugging locally.
+LOG_SQL=false
 
 # Set DATABASE_URL, then uncomment JWT_SECRET and PASSWORD_PEPPER to enable auth.
 # DATABASE_URL=postgres://user:password@localhost:5432/$name

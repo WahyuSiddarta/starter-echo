@@ -34,7 +34,7 @@ func TestRegisterLoginAndAuthenticatedUser(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	models, err := model.New(db)
+	models, err := model.New(db, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
