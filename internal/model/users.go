@@ -2,12 +2,11 @@ package model
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/skudra-go/ant"
 )
 
 var (
@@ -15,30 +14,32 @@ var (
 	ErrEmailTaken   = errors.New("email is already registered")
 )
 
-// User is the public account representation.
+// User is an account row. The password verifier never leaves the server: it is
+// omitted from JSON and from ant's logs.
 type User struct {
-	UserID    string    `json:"user_id" db:"user_id"`
-	Email     string    `json:"email" db:"email"`
-	CreatedAt time.Time `json:"created_at" db:"created_at"`
+	UserID       string    `json:"user_id"`
+	Email        string    `json:"email"`
+	PasswordSalt []byte    `json:"-"`
+	PasswordHash []byte    `json:"-"`
+	CreatedAt    time.Time `json:"created_at"`
 }
 
-// UserCredentials contains the account and its stored password verifier.
-type UserCredentials struct {
-	User
-	Salt []byte `json:"-" db:"password_salt"`
-	Hash []byte `json:"-" db:"password_hash"`
+// Users names the User columns for ant queries.
+var Users = ant.Fields[User]()
+
+// Configure maps User to the users table.
+func (User) Configure(b *ant.ModelBuilder[User]) {
+	b.Key(&Users.UserID).NotGenerated()
+	b.Column(&Users.PasswordSalt).Sensitive()
+	b.Column(&Users.PasswordHash).Sensitive()
 }
 
+// CreateUser inserts a new account. ant sets CreatedAt.
 func (m *Models) CreateUser(ctx context.Context, id, email string, salt, hash []byte) (User, error) {
-	const query = `
-		INSERT INTO users (user_id, email, password_salt, password_hash)
-		VALUES ($1, $2, $3, $4)
-		RETURNING user_id, email, created_at`
-
-	var user User
-	err := m.db.GetContext(ctx, &user, query, id, email, salt, hash)
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "users_email_key" {
+	user := User{UserID: id, Email: email, PasswordSalt: salt, PasswordHash: hash}
+	err := m.db.Users.Insert(ctx, &user)
+	// user_id is a fresh UUIDv7, so the only unique key that can collide is email.
+	if ant.IsUniqueViolation(err) {
 		return User{}, ErrEmailTaken
 	}
 	if err != nil {
@@ -47,36 +48,29 @@ func (m *Models) CreateUser(ctx context.Context, id, email string, salt, hash []
 	return user, nil
 }
 
-func (m *Models) UserCredentials(ctx context.Context, email string) (UserCredentials, error) {
-	const query = `
-		SELECT user_id, email, created_at, password_salt, password_hash
-		FROM users
-		WHERE email = $1`
-
-	var result UserCredentials
-	err := m.db.GetContext(ctx, &result, query, email)
-	if errors.Is(err, sql.ErrNoRows) {
-		return UserCredentials{}, ErrUserNotFound
+// UserCredentials loads an account with its password verifier, by email.
+func (m *Models) UserCredentials(ctx context.Context, email string) (User, error) {
+	user, err := m.db.Users.Where(ant.Eq(&Users.Email, email)).First(ctx)
+	if errors.Is(err, ant.ErrNotFound) {
+		return User{}, ErrUserNotFound
 	}
 	if err != nil {
-		return UserCredentials{}, fmt.Errorf("load user credentials: %w", err)
+		return User{}, fmt.Errorf("load user credentials: %w", err)
 	}
-	return result, nil
+	return *user, nil
 }
 
+// UserByID loads an account without its password verifier.
 func (m *Models) UserByID(ctx context.Context, id string) (User, error) {
-	const query = `
-		SELECT user_id, email, created_at
-		FROM users
-		WHERE user_id = $1`
-
-	var user User
-	err := m.db.GetContext(ctx, &user, query, id)
-	if errors.Is(err, sql.ErrNoRows) {
+	user, err := m.db.Users.
+		Omit(&Users.PasswordSalt).
+		Omit(&Users.PasswordHash).
+		Find(ctx, id)
+	if errors.Is(err, ant.ErrNotFound) {
 		return User{}, ErrUserNotFound
 	}
 	if err != nil {
 		return User{}, fmt.Errorf("load user: %w", err)
 	}
-	return user, nil
+	return *user, nil
 }

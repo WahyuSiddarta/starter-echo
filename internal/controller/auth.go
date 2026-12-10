@@ -41,7 +41,7 @@ func (h *Controller) Register(c *echo.Context) error {
 	}
 	input.Email = strings.TrimSpace(input.Email)
 	if err := c.Validate(&input); err != nil {
-		return validationResponse(c, err)
+		return validationError(err)
 	}
 
 	ctx := c.Request().Context()
@@ -69,7 +69,7 @@ func (h *Controller) Login(c *echo.Context) error {
 	}
 	input.Email = strings.TrimSpace(input.Email)
 	if err := c.Validate(&input); err != nil {
-		return validationResponse(c, err)
+		return validationError(err)
 	}
 
 	ctx := c.Request().Context()
@@ -80,19 +80,19 @@ func (h *Controller) Login(c *echo.Context) error {
 	}
 	if missing {
 		// Keep the password verification work comparable for unknown accounts.
-		credentials.Salt = make([]byte, saltLength)
-		credentials.Hash = make([]byte, hashLength)
+		credentials.PasswordSalt = make([]byte, saltLength)
+		credentials.PasswordHash = make([]byte, hashLength)
 	}
 
-	hash, err := h.hashPassword(ctx, input.Password, credentials.Salt)
+	hash, err := h.hashPassword(ctx, input.Password, credentials.PasswordSalt)
 	if err != nil {
 		return err
 	}
-	if subtle.ConstantTimeCompare(hash, credentials.Hash) != 1 || missing {
+	if subtle.ConstantTimeCompare(hash, credentials.PasswordHash) != 1 || missing {
 		return echo.NewHTTPError(http.StatusUnauthorized, "Invalid email or password")
 	}
 
-	token, err := h.tokens.Issue(credentials.User.UserID)
+	token, err := h.tokens.Issue(credentials.UserID)
 	if err != nil {
 		return err
 	}
@@ -127,7 +127,9 @@ func decodeAuthBody(c *echo.Context, target any) error {
 	return nil
 }
 
-func validationResponse(c *echo.Context, err error) error {
+// validationError turns validator failures into a 422 with stable field codes.
+// Other errors pass through unchanged.
+func validationError(err error) error {
 	var validationErrors validator.ValidationErrors
 	if !errors.As(err, &validationErrors) {
 		return err
@@ -136,8 +138,9 @@ func validationResponse(c *echo.Context, err error) error {
 	for _, field := range validationErrors {
 		fields = append(fields, fieldError{Field: field.Field(), Code: strings.ToUpper(field.Tag()), Param: field.Param()})
 	}
-	return c.JSON(http.StatusUnprocessableEntity, response{
-		Status: statusErr,
-		Data:   map[string]any{"code": "VALIDATION_FAILED", "fields": fields},
-	})
+	return &apiError{
+		status:  http.StatusUnprocessableEntity,
+		code:    "VALIDATION_FAILED",
+		details: map[string]any{"fields": fields},
+	}
 }

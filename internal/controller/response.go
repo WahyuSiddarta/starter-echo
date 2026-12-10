@@ -2,6 +2,7 @@ package controller
 
 import (
 	"errors"
+	"maps"
 	"net/http"
 
 	"github.com/labstack/echo/v5"
@@ -22,7 +23,22 @@ type response struct {
 	Message string         `json:"message,omitempty"`
 }
 
-// HandleHTTPError writes the standard API error response.
+// apiError is a client error with a stable code for clients to branch on, and
+// optional details that HandleHTTPError adds to the response's data. Return it
+// from handlers instead of writing an error response directly.
+type apiError struct {
+	status  int
+	code    string
+	details map[string]any
+}
+
+func (e *apiError) Error() string { return e.code }
+
+// StatusCode lets Echo resolve the HTTP status from the error.
+func (e *apiError) StatusCode() int { return e.status }
+
+// HandleHTTPError writes the standard API error response. Every error response,
+// including validation failures, goes through it.
 func HandleHTTPError(c *echo.Context, err error) {
 	_, recovered := err.(*echomiddleware.PanicStackError)
 	httpStatusErr := err
@@ -36,9 +52,14 @@ func HandleHTTPError(c *echo.Context, err error) {
 
 	result := response{Status: statusErr, Message: http.StatusText(code)}
 	var httpErr *echo.HTTPError
+	var apiErr *apiError
 	switch {
 	case recovered:
 		result.Data = map[string]string{"code": "PANIC_RECOVERED"}
+	case code < http.StatusInternalServerError && errors.As(err, &apiErr):
+		data := map[string]any{"code": apiErr.code}
+		maps.Copy(data, apiErr.details)
+		result.Data = data
 	case code < http.StatusInternalServerError && errors.As(err, &httpErr) && httpErr.Message != "":
 		result.Message = httpErr.Message
 	}

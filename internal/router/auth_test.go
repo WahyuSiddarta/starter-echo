@@ -15,7 +15,6 @@ import (
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jmoiron/sqlx"
 
 	"starter-echo/internal/controller"
 	"starter-echo/internal/helper"
@@ -35,7 +34,10 @@ func TestRegisterLoginAndAuthenticatedUser(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	models := model.New(sqlx.NewDb(db, "pgx"))
+	models, err := model.New(db)
+	if err != nil {
+		t.Fatal(err)
+	}
 	tokens := helper.NewTokens(bytes.Repeat([]byte{1}, 32))
 	handlers := controller.New(models, tokens, bytes.Repeat([]byte{2}, 32))
 	e := router.New(slog.New(slog.NewTextHandler(io.Discard, nil)), nil, handlers, tokens)
@@ -56,27 +58,34 @@ func TestRegisterLoginAndAuthenticatedUser(t *testing.T) {
 
 	const credentials = `{"email":" User@Example.com ","password":"valid long passphrase"}`
 	const email = "user@example.com"
-	const insertUser = "INSERT INTO users"
-	const selectCredentials = "SELECT user_id, email, created_at, password_salt, password_hash"
-	userID := uuid.NewV7().String()
-	createdAt := time.Now().UTC()
+	const insertUser = `INSERT INTO users \(user_id, email, password_salt, password_hash, created_at\)`
+	const selectCredentials = `SELECT user_id, email, password_salt, password_hash, created_at FROM users WHERE email = \$1`
+	const selectUser = `SELECT user_id, email, created_at FROM users WHERE user_id = \$1`
 	userColumns := []string{"user_id", "email", "created_at"}
-	credentialColumns := []string{"user_id", "email", "created_at", "password_salt", "password_hash"}
+	credentialColumns := []string{"user_id", "email", "password_salt", "password_hash", "created_at"}
+	var userID string
 	var salt, hash []byte
+	var createdAt time.Time
 	matchUUIDv7 := argumentMatcher(func(value driver.Value) bool {
 		text, ok := value.(string)
 		id, err := uuid.Parse(text)
 		return ok && err == nil && id[6]>>4 == 7
 	})
-	mock.ExpectQuery(insertUser).
-		WithArgs(matchUUIDv7, email, argumentMatcher(func(value driver.Value) bool {
+	mock.ExpectExec(insertUser).
+		WithArgs(argumentMatcher(func(value driver.Value) bool {
+			userID, _ = value.(string)
+			return matchUUIDv7(value)
+		}), email, argumentMatcher(func(value driver.Value) bool {
 			salt, _ = value.([]byte)
 			return len(salt) == 16
 		}), argumentMatcher(func(value driver.Value) bool {
 			hash, _ = value.([]byte)
 			return len(hash) == 32 && !bytes.Contains(hash, []byte("valid long passphrase"))
+		}), argumentMatcher(func(value driver.Value) bool {
+			createdAt, _ = value.(time.Time)
+			return !createdAt.IsZero()
 		})).
-		WillReturnRows(sqlmock.NewRows(userColumns).AddRow(userID, email, createdAt))
+		WillReturnResult(sqlmock.NewResult(0, 1))
 	registered := request(http.MethodPost, "/auth/register", credentials, "", http.StatusCreated)
 	var account struct {
 		Status string     `json:"status"`
@@ -89,13 +98,13 @@ func TestRegisterLoginAndAuthenticatedUser(t *testing.T) {
 	if err != nil || id[6]>>4 != 7 || account.Status != "OK" || account.Data.Email != "user@example.com" {
 		t.Fatalf("unexpected account: %s", registered)
 	}
-	mock.ExpectQuery(insertUser).
-		WithArgs(matchUUIDv7, email, sqlmock.AnyArg(), sqlmock.AnyArg()).
+	mock.ExpectExec(insertUser).
+		WithArgs(matchUUIDv7, email, sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg()).
 		WillReturnError(&pgconn.PgError{Code: "23505", ConstraintName: "users_email_key"})
 	request(http.MethodPost, "/auth/register", credentials, "", http.StatusConflict)
 
 	mock.ExpectQuery(selectCredentials).WithArgs(email).
-		WillReturnRows(sqlmock.NewRows(credentialColumns).AddRow(userID, email, createdAt, salt, hash))
+		WillReturnRows(sqlmock.NewRows(credentialColumns).AddRow(userID, email, salt, hash, createdAt))
 	wrong := request(http.MethodPost, "/auth/login", `{"email":"user@example.com","password":"wrong"}`, "", http.StatusUnauthorized)
 	mock.ExpectQuery(selectCredentials).WithArgs("missing@example.com").
 		WillReturnRows(sqlmock.NewRows(credentialColumns))
@@ -105,7 +114,7 @@ func TestRegisterLoginAndAuthenticatedUser(t *testing.T) {
 	}
 
 	mock.ExpectQuery(selectCredentials).WithArgs(email).
-		WillReturnRows(sqlmock.NewRows(credentialColumns).AddRow(userID, email, createdAt, salt, hash))
+		WillReturnRows(sqlmock.NewRows(credentialColumns).AddRow(userID, email, salt, hash, createdAt))
 	signedIn := request(http.MethodPost, "/auth/login", credentials, "", http.StatusOK)
 	var login struct {
 		Data helper.AccessToken `json:"data"`
@@ -119,7 +128,7 @@ func TestRegisterLoginAndAuthenticatedUser(t *testing.T) {
 	}
 	request(http.MethodGet, "/auth/me", "", "", http.StatusUnauthorized)
 	request(http.MethodGet, "/auth/me", "", "Bearer invalid", http.StatusUnauthorized)
-	mock.ExpectQuery("SELECT user_id, email, created_at").WithArgs(userID).
+	mock.ExpectQuery(selectUser).WithArgs(userID).
 		WillReturnRows(sqlmock.NewRows(userColumns).AddRow(userID, email, createdAt))
 	me := request(http.MethodGet, "/auth/me", "", "Bearer "+login.Data.AccessToken, http.StatusOK)
 	if !bytes.Equal(me, registered) {

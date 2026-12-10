@@ -22,16 +22,19 @@ This repository is the starter for new Go HTTP services using Echo v5. Use Go 1.
 - `internal/config` owns process environment reads, defaults, parsing, and startup validation. Default unset variables and reject blank or invalid required values. Pass typed settings to consumers.
 - `internal/controller` owns HTTP handlers, request and response types, and endpoint business workflows.
 - `internal/helper` contains small shared utilities that do not depend on controllers, models, or database connections.
-- `internal/model` owns domain types and PostgreSQL queries.
-- `internal/database` opens and configures the `sqlx` pool using the pgx PostgreSQL driver.
+- `internal/model` owns domain types and PostgreSQL queries, written with the ant ORM (`github.com/skudra-go/ant`).
+- `internal/database` opens and configures the `database/sql` pool using the pgx PostgreSQL driver.
 - `internal/telegram` sends bot messages through a fixed worker pool and a shared Resty client. Submit messages with `Pool.Enqueue` and handle queue-full and shutdown errors.
 - `internal/logging` owns Zap setup, sampling, and request logging. Use one Zap core for JSON logs to stdout, with the `zapslog` adapter for Echo and HTTP server logs. Sample only logs below error level. Log ordinary HTTP 4xx responses at info level and server failures at error level.
 - `internal/middleware` owns request middleware, including panic recovery. Put Echo JWT verification middleware here when authentication is required. Keep shared JWT signing and verification helpers in `internal/helper`.
 
 ## Shared dependencies and traceability
 
-- Initialize one application-wide `*sqlx.DB` from `DATABASE_URL` in startup, before wiring features. Inject it once with `model.New(db)` and close it after shutdown drains. Give features such as auth access through the same shared models.
-- Add model queries as methods on the shared `*model.Models` receiver. Use PostgreSQL column types and bound parameters directly. Add SQL casts only when the query requires a type conversion.
+- Initialize one application-wide `*sql.DB` from `DATABASE_URL` in startup, before wiring features. Inject it once with `model.New(db)`, which wraps it with ant, and close it after shutdown drains. Give features such as auth access through the same shared models.
+- Add model queries as methods on the shared `*model.Models` receiver. Register each table on `model.DB` as an `ant.Table[T]`, name its columns with a package-level `ant.Fields[T]()` value, and declare keys and sensitive columns in the type's `Configure` method. Build conditions with ant's typed helpers such as `ant.Eq(&Users.Email, email)`, never with SQL strings built from input.
+- The shared ant handle does not track loaded rows. Prefer direct writes, such as `Insert` or `Where(...).Update(...)`, and return the written row when the client needs it. Create an `ant.Session` per request only for load, edit, and `SaveChanges` workflows, and never share a session between requests.
+- Mark password verifiers, tokens, and other secrets with `Sensitive()` in `Configure` and `json:"-"` on the field. Load them only in the query that needs them, and use `Omit` elsewhere.
+- Keep schema changes as plain SQL files in `migrations/`. Keep model types in step with them.
 - Construct one `*controller.Controller` at startup with `controller.New`. Add handlers in feature-specific files as methods on that shared receiver. Route groups register those methods on the same instance.
 - Call the concrete `*model.Models` methods from controllers so Go to Definition leads to the query implementation. For route tests that need database access, exercise the real model with a mocked SQL connection.
 - Keep endpoint workflows, including registration and login, in the controller package. Put reusable JWT operations in `internal/helper`, request verification in `internal/middleware`, and SQL in `internal/model`.
@@ -52,7 +55,8 @@ This repository is the starter for new Go HTTP services using Echo v5. Use Go 1.
 
 - Use the shared JSON response type in `internal/controller`. Set `status` to `OK` for success, `ERR` for failure, or `WARN` for a result with a warning.
 - Put payloads and structured error details inside `data`. Send `data: null` when there is no payload. Use the optional `message` only when there is useful text for the client.
-- Use the appropriate HTTP status code. Return errors through the centralized Echo error handler when they do not need endpoint-specific response data.
+- Request bodies are capped at 5 MiB for every route by `maxRequestBody` in `internal/router`. Set a lower limit on endpoints that expect small bodies, as auth does. An over-limit body returns HTTP 413 through the shared error handler.
+- Use the appropriate HTTP status code. Return every error from handlers and middleware so `controller.HandleHTTPError` writes it; never write an error response directly. Use `echo.NewHTTPError` for a status with a client message, and the controller's `apiError` for a stable `code` with details in `data`, such as `VALIDATION_FAILED` with its `fields`.
 
 ## Graceful shutdown
 

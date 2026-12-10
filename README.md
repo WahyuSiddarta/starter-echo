@@ -60,8 +60,8 @@ It makes no commit and downloads nothing. Afterwards, describe the service at th
 - `internal/config/` loads and validates startup settings from the environment.
 - `internal/controller/` owns Echo handlers and their business workflows. Startup creates one shared controller for all route groups.
 - `internal/helper/` is for shared utilities.
-- `internal/model/` owns domain types and queries. Startup injects the shared `*sqlx.DB` once into `model.Models`.
-- `internal/database/` opens the shared `sqlx` pool using the pgx PostgreSQL driver.
+- `internal/model/` owns domain types and queries, written with the [ant](https://github.com/skudra-go/ant) ORM. Startup injects the shared `*sql.DB` once into `model.Models`.
+- `internal/database/` opens the shared `database/sql` pool using the pgx PostgreSQL driver.
 - `internal/logging/` owns Zap setup, sampling, and request logging.
 - `internal/middleware/` contains request middleware, including panic recovery.
 - `internal/router/` configures Echo and registers routes and middleware.
@@ -131,6 +131,14 @@ Registration requires a password of 15 to 128 characters. The app keys the passw
 ## API responses
 
 JSON responses use `status` of `OK`, `ERR`, or `WARN`. The payload is in `data`, which is `null` when there is no payload. `message` is optional. HTTP status codes still describe the outcome.
+
+Every error response, including validation failures, uses the same shape. A failed validation returns HTTP 422:
+
+```json
+{"status":"ERR","data":{"code":"VALIDATION_FAILED","fields":[{"field":"password","code":"MIN","param":"15"}]},"message":"Unprocessable Entity"}
+```
+
+Request bodies are limited to 5 MiB. A larger body returns HTTP 413. The auth endpoints accept at most 16 KiB.
 
 ## Validate JSON requests
 

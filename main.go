@@ -33,9 +33,16 @@ func run() int {
 	}
 
 	logger := logging.New(settings.Logging)
-	db := database.Open(settings.Database)
-	defer db.Close()
-	models := model.New(db)
+	var models *model.Models
+	if settings.Database != nil {
+		db := database.Open(settings.Database)
+		defer db.Close()
+		models, err = model.New(db)
+		if err != nil {
+			logger.Error("Failed to initialize database models", zap.Error(err))
+			return 1
+		}
+	}
 
 	echoLogger := slog.New(zapslog.NewHandler(logger.Core()))
 	jobs := background.New(logger)

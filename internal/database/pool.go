@@ -1,17 +1,17 @@
 package database
 
 import (
+	"database/sql"
 	"runtime"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
-	"github.com/jmoiron/sqlx"
 )
 
-// Open initializes the shared sqlx pool with the pgx PostgreSQL driver.
-func Open(settings *pgx.ConnConfig) *sqlx.DB {
-	db := sqlx.NewDb(stdlib.OpenDB(*settings), "pgx")
+// Open initializes the shared database/sql pool with the pgx PostgreSQL driver.
+func Open(settings *pgx.ConnConfig) *sql.DB {
+	db := stdlib.OpenDB(*settings)
 	maxConns := max(4, runtime.NumCPU())
 	db.SetMaxOpenConns(maxConns)
 	db.SetMaxIdleConns(maxConns)
