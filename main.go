@@ -12,7 +12,6 @@ import (
 	"go.uber.org/zap/exp/zapslog"
 
 	"starter-echo/internal/background"
-	"starter-echo/internal/blacklist"
 	"starter-echo/internal/config"
 	"starter-echo/internal/controller"
 	"starter-echo/internal/database"
@@ -62,18 +61,14 @@ func run() int {
 	if len(settings.JWTKey) > 0 {
 		tokens = helper.NewTokens(settings.JWTKey)
 	}
-	// The refresh token blacklist is read from Redis when REDIS_URL is set,
-	// and from PostgreSQL otherwise. There is no fallback between the two.
-	var revoked blacklist.Checker
-	switch {
-	case settings.Redis != nil:
+	// The refresh token blacklist is read from Redis database 0 when
+	// REDIS_URL is set, and from PostgreSQL otherwise.
+	var blacklistRedis *redis.Client
+	if settings.Redis != nil {
 		options := *settings.Redis
-		options.DB = blacklist.RedisDB
-		redisClient := redis.NewClient(&options)
-		defer redisClient.Close()
-		revoked = blacklist.NewRedis(redisClient)
-	case models != nil:
-		revoked = blacklist.NewPostgres(models)
+		options.DB = controller.BlacklistRedisDB
+		blacklistRedis = redis.NewClient(&options)
+		defer blacklistRedis.Close()
 	}
 	// Idempotency locks and responses live in Redis database 1 when REDIS_URL
 	// is set, and in PostgreSQL otherwise; both are shared by every instance.
@@ -88,7 +83,7 @@ func run() int {
 	case models != nil:
 		idempotency = middleware.NewIdempotencyPostgres(models, jobs)
 	}
-	handlers := controller.New(models, tokens, settings.PasswordPepper, revoked)
+	handlers := controller.New(models, tokens, settings.PasswordPepper, blacklistRedis)
 	server := &http.Server{
 		Addr:              ":" + strconv.Itoa(settings.Port),
 		Handler:           router.New(echoLogger, telegramPool.Enqueue, handlers, tokens, settings.HTTP, idempotency),

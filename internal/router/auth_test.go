@@ -17,7 +17,6 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"starter-echo/internal/blacklist"
 	"starter-echo/internal/config"
 	"starter-echo/internal/controller"
 	"starter-echo/internal/helper"
@@ -42,7 +41,7 @@ func TestRegisterLoginAndAuthenticatedUser(t *testing.T) {
 		t.Fatal(err)
 	}
 	tokens := helper.NewTokens(bytes.Repeat([]byte{1}, 32))
-	handlers := controller.New(models, tokens, bytes.Repeat([]byte{2}, 32), blacklist.NewPostgres(models))
+	handlers := controller.New(models, tokens, bytes.Repeat([]byte{2}, 32), nil)
 	e := router.New(slog.New(slog.NewTextHandler(io.Discard, nil)), nil, handlers, tokens, config.HTTP{}, nil)
 
 	request := func(method, path, body, authorization string, want int) []byte {

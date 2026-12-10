@@ -19,7 +19,7 @@ func (*Controller) Health(c *echo.Context) error {
 }
 
 // Ready reports whether the service can handle requests: it pings the
-// database and the refresh token blacklist store (Redis, when configured). A load balancer or orchestrator uses it to
+// database and, when REDIS_URL is set, Redis. A load balancer or orchestrator uses it to
 // hold traffic until the service is ready, and to take it out of rotation
 // while the database is unreachable.
 func (h *Controller) Ready(c *echo.Context) error {
@@ -30,11 +30,11 @@ func (h *Controller) Ready(c *echo.Context) error {
 			return echo.NewHTTPError(http.StatusServiceUnavailable, "Database unavailable").Wrap(err)
 		}
 	}
-	if h.blacklist != nil {
+	if h.blacklistRedis != nil {
 		ctx, cancel := context.WithTimeout(c.Request().Context(), readyTimeout)
 		defer cancel()
-		if err := h.blacklist.Ping(ctx); err != nil {
-			return echo.NewHTTPError(http.StatusServiceUnavailable, "Refresh token blacklist unavailable").Wrap(err)
+		if err := h.blacklistRedis.Ping(ctx).Err(); err != nil {
+			return echo.NewHTTPError(http.StatusServiceUnavailable, "Redis unavailable").Wrap(err)
 		}
 	}
 	return c.JSON(http.StatusOK, response{Status: statusOK, Data: map[string]string{"status": "ok"}})

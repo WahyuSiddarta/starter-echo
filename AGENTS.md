@@ -23,7 +23,6 @@ This repository is the starter for new Go HTTP services using Echo v5. Use Go 1.
 - `internal/controller` owns HTTP handlers, request and response types, and endpoint business workflows.
 - `internal/helper` contains small shared utilities that do not depend on controllers, models, or database connections.
 - `internal/model` owns domain types and PostgreSQL queries, written with the ant ORM (`github.com/skudra-go/ant`).
-- `internal/blacklist` checks refresh tokens against the hand-maintained blacklist, in Redis when `REDIS_URL` is set and in PostgreSQL otherwise.
 - `internal/database` opens and configures the `database/sql` pool using the pgx PostgreSQL driver.
 - `internal/telegram` sends bot messages through a fixed worker pool and a shared Resty client. Submit messages with `Pool.Enqueue` and handle queue-full and shutdown errors.
 - `internal/logging` owns Zap setup, sampling, and request logging. Use one Zap core for JSON logs to stdout, with the `zapslog` adapter for Echo and HTTP server logs. Sample only logs below error level. When `LOG_SQL` is true, ant logs every statement through `logging.NewSQL`, an unsampled debug-level logger on the same stdout; never pass ant `LogValues`, so argument values stay out of logs. Log ordinary HTTP 4xx responses at info level and server failures at error level.
@@ -48,7 +47,7 @@ This repository is the starter for new Go HTTP services using Echo v5. Use Go 1.
 - Apply `middleware.RequireJWT(tokens)` to every route or route group that uses the authenticated user's identity. Run it before any other middleware that needs the user ID.
 - Login returns a 15-minute access token and a signed refresh token (separate audience, UUIDv7 `jti`) that lasts 30 days from login. Refresh returns only a new access token; refresh tokens never rotate and are not stored. When one expires, the user logs in again.
 - `REDIS_URL` names the Redis server. Each use of Redis picks its own database number in code; give a new use its own database or key prefix.
-- Revoke refresh tokens only through the blacklist in `internal/blacklist`, which is maintained by hand: the app reads it and never writes it. With `REDIS_URL` set it reads only Redis database 0 (`blacklist.RedisDB`), otherwise only the `refresh_token_blacklist` table; never fall back from one to the other. If the store fails, fail the refresh.
+- Revoke refresh tokens only through the blacklist, which is maintained by hand: the app reads it and never writes it. The refresh handler checks it in `internal/controller/blacklist.go`. With `REDIS_URL` set it reads only Redis database 0 (`controller.BlacklistRedisDB`), otherwise only the `refresh_token_blacklist` table through `internal/model/blacklist.go`; never fall back from one to the other. If the store fails, fail the refresh.
 - Let the guard verify the signature, issuer, audience, expiration, and UUIDv7 subject and store the verified `user_id` in the Echo request context. In protected code, read it directly with `middleware.UserID(c)`. The guard handles missing and invalid credentials before the handler runs.
 
 ## New environment variables
@@ -58,9 +57,23 @@ This repository is the starter for new Go HTTP services using Echo v5. Use Go 1.
 
 ## Idempotency
 
-- Apply `idempotency.Require()` (`internal/middleware/idempotency.go`) only to routes where a repeated request must not run twice, such as creating an order or a payment. Put it after `RequireJWT` so keys are scoped to the user.
-- Clients send an `Idempotency-Key` header. The first request runs; repeats get `PENDING` while it runs, then the stored response, success or client error, for 15 minutes. Server errors are not stored, so clients can retry them. Never return an error for a detected repeat.
-- With `REDIS_URL` set, locks use redsync and data lives in Redis database 1 (`middleware.IdempotencyRedisDB`). Otherwise both live in the PostgreSQL `idempotency_keys` table, where a lock is a row with an expiry and every time comparison uses the database's `now()`. Either way every instance behind the load balancer shares them.
+Idempotency makes a retried request run once. The backend may run as several instances behind a load balancer, so locks and stored responses live in a shared store, never in process memory.
+
+- Apply `idempotency.Require()` (`internal/middleware/idempotency.go`) only to routes where a repeated request must not run twice, such as creating an order or a payment. Leave it off reads and naturally idempotent writes. Put it after `RequireJWT` so keys are scoped to the user.
+- Clients send an `Idempotency-Key` header, 1 to 255 visible ASCII characters such as a UUID, and reuse it when retrying the same request. A route with the middleware returns HTTP 400 when the header is missing or invalid.
+- The middleware scopes each key by user ID, method, route pattern, and key, and fingerprints the request by method, URI, and body. For each request it:
+  1. Replays the stored response if there is one: the same status and body, with `Idempotent-Replayed: true`. A key reused with a different fingerprint gets HTTP 422.
+  2. Otherwise takes the key's lock without waiting. If another request holds it, it answers HTTP 202 with status `PENDING` and `Retry-After: 1`.
+  3. Checks for a stored response again, since the first request may have finished in between, then runs the handler.
+  4. Writes a handler error through the shared error handler inside the middleware, so error responses are captured too, and still returns the error for the request logger.
+  5. Stores the response for 15 minutes unless it is a server error (5xx) or the client closed the connection, then releases the lock.
+- Never return an error for a detected repeat: replay the stored response, success or client error, or send `PENDING`. Server errors are not stored, so clients can retry them.
+- Locks expire after 2 minutes, longer than the 90-second write timeout, so a crashed instance cannot block a key for long. Store and lock calls use a context detached from the client, so a finished response is stored even if the client disconnects.
+- With `REDIS_URL` set, locks use redsync and responses live in Redis database 1 (`middleware.IdempotencyRedisDB`) with a Redis TTL. Otherwise both live in the PostgreSQL `idempotency_keys` table:
+  - A lock is the key's row with `locked_until` and an owner `token`. One `INSERT ... ON CONFLICT ... WHERE` creates the row or takes over one whose lock expired and whose response is gone. Unlock only matches the owner's token.
+  - Every time comparison uses the database's `now()`, so instances with different clocks agree.
+  - PostgreSQL has no TTL. Reads ignore expired rows, and after a read the store starts a `background.Runner` job, at most once a minute per instance and never two at once, that deletes expired, unlocked rows in batches of 500.
+- Without Redis or a database the middleware does nothing. Keep the Redis and PostgreSQL stores behaving the same; change both in the same change, and update their tests.
 
 ## API responses
 
@@ -99,6 +112,6 @@ This repository is the starter for new Go HTTP services using Echo v5. Use Go 1.
 - Read the client IP with `c.RealIP()`. It uses the header named by `CLIENT_IP_HEADER`, such as Cloudflare's `CF-Connecting-IP`, and otherwise the direct peer. Never read forwarding headers directly.
 - Allow browser origins only through `CORS_ALLOWED_ORIGINS` and, in development, `CORS_ALLOW_LOCALHOST`. Never allow `*`.
 - Preserve the `PORT` environment variable and default port `8080` unless the service has a different requirement.
-- Keep changes focused. Reuse existing packages and helpers, and add dependencies or directories when the service needs them.
+- Keep changes focused. Reuse existing packages and helpers, and add dependencies or directories when the service needs them. Fit a new feature into the existing layout: its workflow in `internal/controller`, request handling in `internal/middleware`, SQL in `internal/model`. Do not add a package per feature.
 - Format Go code with `gofmt`. Prefer source inspection and checks that need no downloads or build caches.
 - Ask before starting the backend, running migrations or live integration tests, accessing services that require credentials or a VPN, or running commands that may download dependencies or populate build caches.
