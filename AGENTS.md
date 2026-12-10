@@ -23,6 +23,7 @@ This repository is the starter for new Go HTTP services using Echo v5. Use Go 1.
 - `internal/controller` owns HTTP handlers, request and response types, and endpoint business workflows.
 - `internal/helper` contains small shared utilities that do not depend on controllers, models, or database connections.
 - `internal/model` owns domain types and PostgreSQL queries, written with the ant ORM (`github.com/skudra-go/ant`).
+- `internal/blacklist` checks refresh tokens against the hand-maintained blacklist, in Redis when `REDIS_URL` is set and in PostgreSQL otherwise.
 - `internal/database` opens and configures the `database/sql` pool using the pgx PostgreSQL driver.
 - `internal/telegram` sends bot messages through a fixed worker pool and a shared Resty client. Submit messages with `Pool.Enqueue` and handle queue-full and shutdown errors.
 - `internal/logging` owns Zap setup, sampling, and request logging. Use one Zap core for JSON logs to stdout, with the `zapslog` adapter for Echo and HTTP server logs. Sample only logs below error level. When `LOG_SQL` is true, ant logs every statement through `logging.NewSQL`, an unsampled debug-level logger on the same stdout; never pass ant `LogValues`, so argument values stay out of logs. Log ordinary HTTP 4xx responses at info level and server failures at error level.
@@ -34,7 +35,7 @@ This repository is the starter for new Go HTTP services using Echo v5. Use Go 1.
 - Add model queries as methods on the shared `*model.Models` receiver. Register each table on `model.DB` as an `ant.Table[T]`, name its columns with a package-level `ant.Fields[T]()` value, and declare keys and sensitive columns in the type's `Configure` method. Build conditions with ant's typed helpers such as `ant.Eq(&Users.Email, email)`, never with SQL strings built from input.
 - The shared ant handle does not track loaded rows. Prefer direct writes, such as `Insert` or `Where(...).Update(...)`, and return the written row when the client needs it. Create an `ant.Session` per request only for load, edit, and `SaveChanges` workflows, and never share a session between requests.
 - Mark password verifiers, tokens, and other secrets with `Sensitive()` in `Configure` and `json:"-"` on the field. Load them only in the query that needs them, and use `Omit` elsewhere.
-- Keep schema changes as plain SQL files in `migrations/`. Keep model types in step with them.
+- Keep schema changes as numbered plain SQL files in `migrations/versions/`, such as `0003_add_orders.sql`, applied with `go run ./cmd/migrate up`. Never edit an applied migration; add a new one. Keep model types in step with the migrations in the same change.
 - Construct one `*controller.Controller` at startup with `controller.New`. Add handlers in feature-specific files as methods on that shared receiver. Route groups register those methods on the same instance.
 - Call the concrete `*model.Models` methods from controllers so Go to Definition leads to the query implementation. For route tests that need database access, exercise the real model with a mocked SQL connection.
 - Keep endpoint workflows, including registration and login, in the controller package. Put reusable JWT operations in `internal/helper`, request verification in `internal/middleware`, and SQL in `internal/model`.
@@ -43,7 +44,11 @@ This repository is the starter for new Go HTTP services using Echo v5. Use Go 1.
 
 - Store users in PostgreSQL with a UUIDv7 `user_id`. Use that ID as the JWT `sub` and derive the caller identity from the verified token.
 - Hash passwords with Argon2id and unique random salts. Key each password with the `PASSWORD_PEPPER` secret (HMAC-SHA256) before Argon2id, and keep the pepper out of the database and logs. Keep password verifiers out of public models and responses.
+- Record the hashing scheme of each password in `users.password_version`. To change Argon2id settings or the pepper, add a version to `passwordSchemes` in `internal/controller/password.go` and make it current; login upgrades users as they sign in. Never change or remove a version that stored hashes still use.
 - Apply `middleware.RequireJWT(tokens)` to every route or route group that uses the authenticated user's identity. Run it before any other middleware that needs the user ID.
+- Login returns a 15-minute access token and a signed refresh token (separate audience, UUIDv7 `jti`) that lasts 30 days from login. Refresh returns only a new access token; refresh tokens never rotate and are not stored. When one expires, the user logs in again.
+- `REDIS_URL` names the Redis server. Each use of Redis picks its own database number in code; give a new use its own database or key prefix.
+- Revoke refresh tokens only through the blacklist in `internal/blacklist`, which is maintained by hand: the app reads it and never writes it. With `REDIS_URL` set it reads only Redis database 0 (`blacklist.RedisDB`), otherwise only the `refresh_token_blacklist` table; never fall back from one to the other. If the store fails, fail the refresh.
 - Let the guard verify the signature, issuer, audience, expiration, and UUIDv7 subject and store the verified `user_id` in the Echo request context. In protected code, read it directly with `middleware.UserID(c)`. The guard handles missing and invalid credentials before the handler runs.
 
 ## New environment variables
@@ -51,9 +56,15 @@ This repository is the starter for new Go HTTP services using Echo v5. Use Go 1.
 - When adding an environment variable, add its key to the local `.env` and ask the user for the correct value.
 - Update the bootstrap config checker in `internal/config` to parse and validate the new setting before startup uses it. Pass the validated setting to its consumer through the typed config.
 
+## Idempotency
+
+- Apply `idempotency.Require()` (`internal/middleware/idempotency.go`) only to routes where a repeated request must not run twice, such as creating an order or a payment. Put it after `RequireJWT` so keys are scoped to the user.
+- Clients send an `Idempotency-Key` header. The first request runs; repeats get `PENDING` while it runs, then the stored response, success or client error, for 15 minutes. Server errors are not stored, so clients can retry them. Never return an error for a detected repeat.
+- With `REDIS_URL` set, locks use redsync and data lives in Redis database 1 (`middleware.IdempotencyRedisDB`). Otherwise both live in the PostgreSQL `idempotency_keys` table, where a lock is a row with an expiry and every time comparison uses the database's `now()`. Either way every instance behind the load balancer shares them.
+
 ## API responses
 
-- Use the shared JSON response type in `internal/controller`. Set `status` to `OK` for success, `ERR` for failure, or `WARN` for a result with a warning.
+- Use the shared JSON response type in `internal/controller`. Set `status` to `OK` for success, `ERR` for failure, or `WARN` for a result with a warning. Only the idempotency middleware sends `PENDING`, with HTTP 202, while the first request with the same key is still running.
 - Put payloads and structured error details inside `data`. Send `data: null` when there is no payload. Use the optional `message` only when there is useful text for the client.
 - Request bodies are capped at 5 MiB for every route by `maxRequestBody` in `internal/router`. Set a lower limit on endpoints that expect small bodies, as auth does. An over-limit body returns HTTP 413 through the shared error handler.
 - Use the appropriate HTTP status code. Return every error from handlers and middleware so `controller.HandleHTTPError` writes it; never write an error response directly. Use `echo.NewHTTPError` for a status with a client message, and the controller's `apiError` for a stable `code` with details in `data`, such as `VALIDATION_FAILED` with its `fields`.
@@ -84,7 +95,9 @@ This repository is the starter for new Go HTTP services using Echo v5. Use Go 1.
 ## Work on a service
 
 - Register routes and middleware with Echo. Keep endpoint business logic in `internal/controller`. Use controller functions to keep long handlers readable.
-- Keep `GET /health` independent of databases and external services. It returns HTTP 200 with `{"status":"OK","data":{"status":"ok"}}`.
+- Keep `GET /health` independent of databases and external services. It returns HTTP 200 with `{"status":"OK","data":{"status":"ok"}}`. `GET /ready` checks dependencies the service cannot work without, currently the database, and returns HTTP 503 while one is unreachable. Add a new hard dependency's check there, with a short timeout.
+- Read the client IP with `c.RealIP()`. It uses the header named by `CLIENT_IP_HEADER`, such as Cloudflare's `CF-Connecting-IP`, and otherwise the direct peer. Never read forwarding headers directly.
+- Allow browser origins only through `CORS_ALLOWED_ORIGINS` and, in development, `CORS_ALLOW_LOCALHOST`. Never allow `*`.
 - Preserve the `PORT` environment variable and default port `8080` unless the service has a different requirement.
 - Keep changes focused. Reuse existing packages and helpers, and add dependencies or directories when the service needs them.
 - Format Go code with `gofmt`. Prefer source inspection and checks that need no downloads or build caches.

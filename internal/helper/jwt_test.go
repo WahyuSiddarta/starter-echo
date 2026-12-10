@@ -43,3 +43,29 @@ func TestSubjectRejectsInvalidClaimsAndSignature(t *testing.T) {
 		})
 	}
 }
+
+func TestRefreshTokens(t *testing.T) {
+	tokens := NewTokens(bytes.Repeat([]byte{1}, 32))
+	userID := uuid.NewV7().String()
+
+	refresh, err := tokens.IssueRefresh(userID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims, err := tokens.ParseRefresh(refresh)
+	if err != nil || claims.UserID != userID || !isUUIDv7(claims.TokenID) || claims.IssuedAt.IsZero() {
+		t.Fatalf("ParseRefresh = %+v, %v", claims, err)
+	}
+
+	// Neither token type is accepted as the other.
+	if _, err := tokens.Subject(refresh); !errors.Is(err, ErrInvalidToken) {
+		t.Fatal("a refresh token was accepted as an access token")
+	}
+	access, err := tokens.Issue(userID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tokens.ParseRefresh(access.AccessToken); !errors.Is(err, ErrInvalidToken) {
+		t.Fatal("an access token was accepted as a refresh token")
+	}
+}

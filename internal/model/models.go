@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"log/slog"
@@ -13,7 +14,9 @@ import (
 // DB lists the application's tables for ant.
 type DB struct {
 	ant.Context
-	Users ant.Table[User]
+	Users            ant.Table[User]
+	RefreshBlacklist ant.Table[BlacklistEntry]
+	IdempotencyKeys  ant.Table[IdempotencyKey]
 }
 
 // Models provides database access to the application's models.
@@ -42,4 +45,9 @@ func New(pool *sql.DB, sqlLogger *slog.Logger) (*Models, error) {
 		return nil, fmt.Errorf("wrap database with ant: %w", err)
 	}
 	return &Models{db: db}, nil
+}
+
+// Ping checks that the database accepts connections.
+func (m *Models) Ping(ctx context.Context) error {
+	return m.db.DB().PingContext(ctx)
 }

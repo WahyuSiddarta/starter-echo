@@ -61,6 +61,9 @@ It makes no commit and downloads nothing. Afterwards, describe the service at th
 - `internal/controller/` owns Echo handlers and their business workflows. Startup creates one shared controller for all route groups.
 - `internal/helper/` is for shared utilities.
 - `internal/model/` owns domain types and queries, written with the [ant](https://github.com/skudra-go/ant) ORM. Startup injects the shared `*sql.DB` once into `model.Models`.
+- `migrations/` holds the schema as numbered SQL files in `versions/`, applied by `cmd/migrate`.
+- `internal/middleware/idempotency.go` runs repeated requests with the same `Idempotency-Key` once, using Redis database 1 or PostgreSQL.
+- `internal/blacklist/` checks refresh tokens against the hand-maintained blacklist in Redis or PostgreSQL.
 - `internal/database/` opens the shared `database/sql` pool using the pgx PostgreSQL driver.
 - `internal/logging/` owns Zap setup, sampling, and request logging.
 - `internal/middleware/` contains request middleware, including panic recovery.
@@ -102,35 +105,97 @@ If Telegram is configured, the recovery middleware queues an alert with the rout
 
 ## Rate limiting
 
-Use `middleware.GlobalRateLimiter(&rate, &burst)` on public routes or route groups. The rate counts requests per minute and the burst sets the bucket capacity. The public limiter uses Echo's client IP extractor, which defaults to the direct peer. Configure a trusted proxy extractor explicitly if deploying behind a proxy.
+Use `middleware.GlobalRateLimiter(&rate, &burst)` on public routes or route groups. The rate counts requests per minute and the burst sets the bucket capacity. The public limiter keys on the client IP; see [Proxies and browsers](#proxies-and-browsers) for how the app finds it behind a proxy.
 
 For authenticated routes, call `middleware.RateLimiterMiddleware(&rate, &burst, window, middleware.UserID)` after `middleware.RequireJWT(tokens)`. The rate limiter uses the verified caller's UUIDv7. Give each route group its own middleware instance when it needs an independent budget.
 
 An exhausted bucket returns the standard HTTP 429 error response, rate-limit headers, and `Retry-After`. Buckets are local to the process. The starter leaves the policy and route selection to each service.
 
+## Proxies and browsers
+
+The client IP, used by the rate limiters and request logs, is the direct connection unless `CLIENT_IP_HEADER` names a header that your proxy sets to the original client IP:
+
+- Cloudflare, with or without nginx behind it: `CLIENT_IP_HEADER=CF-Connecting-IP`. Cloudflare sets it on every request. nginx passes request headers through unchanged by default.
+- nginx without Cloudflare: set `proxy_set_header X-Real-IP $remote_addr;` in nginx and `CLIENT_IP_HEADER=X-Real-IP`.
+
+When the header is missing or does not hold a single IP, the app uses the direct connection. The app takes the header as given, so it must come from your proxy: make sure clients cannot reach the app or nginx without going through Cloudflare, for example with a firewall rule that only accepts Cloudflare's addresses. Otherwise a client can send the header itself and choose the IP that rate limits and logs see.
+
+Browsers may call the API from the origins in `CORS_ALLOWED_ORIGINS`, such as `https://app.example.com`. For local development, `CORS_ALLOW_LOCALHOST=true` also allows any `http://localhost` or `http://127.0.0.1` port; leave it off in production. Without either, the app sends no CORS headers and browsers on other origins cannot call it. Responses also carry security headers for a JSON API (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Content-Security-Policy`). Set HSTS at Cloudflare or nginx, where TLS ends.
+
+## Health and readiness
+
+`GET /health` returns HTTP 200 while the process runs and checks nothing else. Use it as a liveness probe. `GET /ready` also pings the database and, when `REDIS_URL` is set, Redis, each with a 2-second limit, and returns HTTP 503 while one is unreachable. Use it as a readiness probe or load balancer health check, so traffic waits until the app can serve it.
+
+The server allows 90 seconds to read a request and 90 seconds to write its response, and closes kept-alive connections after 90 idle seconds. A request whose client disconnects is logged with status 499 at info level, not as a server error.
+
 ## PostgreSQL authentication
 
 Set `DATABASE_URL` to your PostgreSQL URL and `JWT_SECRET` to 32 random bytes encoded as 64 hexadecimal characters. You can generate a secret with `openssl rand -hex 32`. The app creates one shared PostgreSQL pool whenever `DATABASE_URL` is set. Set `JWT_SECRET` to enable auth routes, which receive the same shared models. Auth also requires `PASSWORD_PEPPER`, a second, different secret in the same format (`openssl rand -hex 32`). Startup validates all three settings.
 
-Apply the schema to your configured development database before using the auth endpoints.
+Apply the schema before using the auth endpoints. Migrations are numbered SQL files in `migrations/versions/`, applied by ant's migration runner, which records each one in the `ant_migrations` table and takes a lock so two deploys cannot migrate at once.
 
 ```sh
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 --single-transaction -f migrations/001_create_users.sql
+go run ./cmd/migrate status   # applied and pending migrations
+go run ./cmd/migrate up       # apply pending migrations
 ```
 
-Export `DATABASE_URL` in the terminal where you run the migration. Air reads it from `.env` when running the app.
+The command reads `DATABASE_URL` from the environment, not from `.env`, so export it first. The migrations are embedded in the binary, so a built `migrate` command also works on a server without the source. To add a migration, create the next numbered file, such as `0003_add_orders.sql`. Never edit a migration that has been applied; add a new one instead.
+
+A database that already had `0001_create_users.sql` applied by hand can record it without running it again with `go run ./cmd/migrate baseline 0001`.
 
 | Endpoint | Input | Result |
 | --- | --- | --- |
 | `POST /auth/register` | JSON with `email` and `password` | HTTP 201 with the public user under `data` |
-| `POST /auth/login` | JSON with `email` and `password` | HTTP 200 with `data.access_token`, `data.token_type`, and `data.expires_in` |
+| `POST /auth/login` | JSON with `email` and `password` | HTTP 200 with `data.access_token`, `data.token_type`, `data.expires_in`, `data.refresh_token`, and `data.refresh_expires_in` |
+| `POST /auth/refresh` | JSON with `refresh_token` | HTTP 200 with a new `data.access_token`, `data.token_type`, and `data.expires_in` |
 | `GET /auth/me` | `Authorization: Bearer <access_token>` | HTTP 200 with the authenticated user under `data` |
 
-Registration requires a password of 15 to 128 characters. The app keys the password with `PASSWORD_PEPPER` using HMAC-SHA256, hashes the result with Argon2id and a random per-user salt, and assigns a UUIDv7 `user_id`. The pepper stays out of the database, so a leaked database alone does not allow offline password guessing. Keep the pepper safe and stable: changing or losing it makes every stored password fail to verify. Login issues a 15-minute JWT with that ID as `sub`. The JWT middleware validates the signature, issuer, audience, expiration, and subject before protected handlers run. Those handlers read the verified user ID with `middleware.UserID(c)`. Registration and login each have a separate per-IP rate limit.
+Registration requires a password of 15 to 128 characters. The app keys the password with `PASSWORD_PEPPER` using HMAC-SHA256, hashes the result with Argon2id and a random per-user salt, and assigns a UUIDv7 `user_id`. The pepper stays out of the database, so a leaked database alone does not allow offline password guessing. Keep the pepper safe: losing it makes every stored password fail to verify. Each user row records which hashing scheme made its hash in `password_version`. When the hashing settings change, a new version is added and becomes current: a user's next successful login rehashes the password with it, while older hashes keep verifying with their own settings. Login issues a 15-minute JWT with that ID as `sub`. The JWT middleware validates the signature, issuer, audience, expiration, and subject before protected handlers run. Those handlers read the verified user ID with `middleware.UserID(c)`. Registration, login, and refresh each have a separate per-IP rate limit.
+
+Access tokens last 15 minutes. To get a new one, the client sends its refresh token to `POST /auth/refresh`, which works whether or not the old access token has expired. The refresh token is a signed token, separate from access tokens, that lasts 30 days from login and never changes; then the user logs in again. Refresh tokens are not stored. To log out, the client deletes its tokens. Store the refresh token where scripts on other origins cannot read it, and send it only to the refresh endpoint.
+
+### Revoking refresh tokens
+
+Refresh checks a blacklist that you maintain by hand; the app only reads it. With `REDIS_URL` set it reads Redis database 0, whatever database the URL names, and ignores PostgreSQL, and otherwise it reads the `refresh_token_blacklist` table. If the configured store is unreachable, refresh fails with HTTP 500 rather than skip the check. A revoked login keeps its current access token until it expires, at most 15 minutes.
+
+An entry is either a refresh token's ID, its `jti` claim, which revokes that login, or a user ID, which revokes the user's refresh tokens issued before a cutoff. Logins after the cutoff work normally. Entries older than 30 days no longer revoke anything that has not expired.
+
+```sh
+# Redis database 0: keys refresh_blacklist:<id>, kept for the 30-day token lifetime.
+redis-cli -n 0 SET refresh_blacklist:<token_id> 1 EX 2592000              # one login
+redis-cli -n 0 SET refresh_blacklist:<user_id> "$(date +%s)" EX 2592000    # all of a user's current logins
+```
+
+```sql
+-- PostgreSQL, when REDIS_URL is not set. revoked_before defaults to now().
+INSERT INTO refresh_token_blacklist (id, note) VALUES ('<token_id>', 'leaked token');
+INSERT INTO refresh_token_blacklist (id, note) VALUES ('<user_id>', 'account compromised');
+DELETE FROM refresh_token_blacklist WHERE revoked_before < now() - interval '30 days';
+```
+
+A user ID key in Redis holds a Unix time in seconds; any other value revokes all of that user's refresh tokens until the key is removed.
+
+## Idempotent requests
+
+Routes that must not run twice, such as creating an order or a payment, take the idempotency middleware:
+
+```go
+group.POST("/orders", handlers.CreateOrder, idempotency.Require())
+```
+
+The client sends an `Idempotency-Key` header, such as a UUID, and reuses it when it retries the same request. The middleware then:
+
+- runs the first request with a key and stores its response for 15 minutes
+- answers a repeat that arrives while the first is still running with HTTP 202, `{"status":"PENDING","data":null,...}`, and `Retry-After: 1`
+- answers a later repeat with the stored status and body, success or client error, and `Idempotent-Replayed: true`
+- runs the request again after a server error (5xx) or a closed connection, which are not stored
+- returns HTTP 422 when a key is reused with a different body, and HTTP 400 when a route requires the header and it is missing
+
+Keys are scoped to the authenticated user when the route has `RequireJWT` before the middleware. With `REDIS_URL` set, locks use redsync and locks and responses live in Redis database 1. Otherwise they live in the PostgreSQL `idempotency_keys` table. Since PostgreSQL has no TTL, reads start a background job, at most once a minute per instance, that deletes expired rows. Either way every instance behind a load balancer shares them.
 
 ## API responses
 
-JSON responses use `status` of `OK`, `ERR`, or `WARN`. The payload is in `data`, which is `null` when there is no payload. `message` is optional. HTTP status codes still describe the outcome.
+JSON responses use `status` of `OK`, `ERR`, or `WARN`, and `PENDING` for a repeated idempotent request that is still running. The payload is in `data`, which is `null` when there is no payload. `message` is optional. HTTP status codes still describe the outcome.
 
 Every error response, including validation failures, uses the same shape. A failed validation returns HTTP 422:
 
@@ -162,6 +227,10 @@ The service loads and validates these process environment variables before initi
 | `LOG_LEVEL`          | `info`  | `debug`, `info`, `warn`, `error` |
 | `LOG_SAMPLE_PERCENT` | `10`    | Whole number from `0` to `100`   |
 | `LOG_SQL`            | `false` | `true` or `false`                |
+| `CLIENT_IP_HEADER`     | none    | A header name, such as `CF-Connecting-IP` |
+| `REDIS_URL`            | none    | `redis://` or `rediss://` URL of the Redis server. The database in the URL is ignored: the refresh token blacklist uses database 0 and idempotency database 1 |
+| `CORS_ALLOWED_ORIGINS` | none    | Comma-separated origins, such as `https://app.example.com` |
+| `CORS_ALLOW_LOCALHOST` | `false` | `true` or `false`                |
 
 ## Logging
 

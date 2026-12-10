@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/redis/go-redis/v9"
 	"go.uber.org/zap/zapcore"
 )
 
@@ -14,9 +15,12 @@ import (
 type Config struct {
 	Port     int
 	Logging  Logging
+	HTTP     HTTP
 	Telegram Telegram
 	Database *pgx.ConnConfig
-	JWTKey   []byte
+	// Redis is nil unless REDIS_URL is set.
+	Redis  *redis.Options
+	JWTKey []byte
 	// PasswordPepper is the secret HMAC key applied to passwords before Argon2id.
 	PasswordPepper []byte
 }
@@ -47,13 +51,13 @@ func Load() (Config, error) {
 		return Config{}, errors.New("LOG_SAMPLE_PERCENT must be an integer from 0 to 100")
 	}
 
-	var logSQL bool
-	switch strings.ToLower(envOrDefault("LOG_SQL", "false")) {
-	case "true":
-		logSQL = true
-	case "false":
-	default:
-		return Config{}, errors.New("LOG_SQL must be true or false")
+	logSQL, err := parseBool("LOG_SQL", "false")
+	if err != nil {
+		return Config{}, err
+	}
+	httpSettings, err := loadHTTP()
+	if err != nil {
+		return Config{}, err
 	}
 
 	telegram, err := loadTelegram()
@@ -62,6 +66,10 @@ func Load() (Config, error) {
 	}
 
 	database, err := loadDatabase()
+	if err != nil {
+		return Config{}, err
+	}
+	redisOptions, err := loadRedis()
 	if err != nil {
 		return Config{}, err
 	}
@@ -80,8 +88,10 @@ func Load() (Config, error) {
 	return Config{
 		Port:           int(port),
 		Logging:        Logging{Level: level, SamplePercent: percent, SQL: logSQL},
+		HTTP:           httpSettings,
 		Telegram:       telegram,
 		Database:       database,
+		Redis:          redisOptions,
 		JWTKey:         jwtKey,
 		PasswordPepper: pepper,
 	}, nil

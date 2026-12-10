@@ -6,6 +6,8 @@ import (
 
 	"github.com/labstack/echo/v5"
 	"github.com/labstack/echo/v5/middleware"
+
+	"starter-echo/internal/helper"
 )
 
 // RequestID assigns the request ID and adds request metadata to the context logger.
@@ -49,8 +51,11 @@ func RequestLogger() echo.MiddlewareFunc {
 			}
 			serverFailure := values.Status >= http.StatusInternalServerError
 			if values.Error != nil {
-				code := echo.StatusCode(values.Error)
-				serverFailure = serverFailure || code < http.StatusBadRequest || code >= http.StatusInternalServerError
+				// A client that disconnected is not a server failure.
+				if !helper.ClientClosed(c.Request().Context(), values.Error) {
+					code := echo.StatusCode(values.Error)
+					serverFailure = serverFailure || code < http.StatusBadRequest || code >= http.StatusInternalServerError
+				}
 				attrs = append(attrs, slog.String("error", values.Error.Error()))
 			}
 			if serverFailure {

@@ -1,7 +1,6 @@
 package controller
 
 import (
-	"crypto/rand"
 	"crypto/subtle"
 	"errors"
 	"mime"
@@ -45,14 +44,12 @@ func (h *Controller) Register(c *echo.Context) error {
 	}
 
 	ctx := c.Request().Context()
-	salt := make([]byte, saltLength)
-	rand.Read(salt)
-	hash, err := h.hashPassword(ctx, input.Password, salt)
+	salt, hash, version, err := h.newPasswordHash(ctx, input.Password)
 	if err != nil {
 		return err
 	}
 
-	user, err := h.models.CreateUser(ctx, uuid.NewV7().String(), strings.ToLower(input.Email), salt, hash)
+	user, err := h.models.CreateUser(ctx, uuid.NewV7().String(), strings.ToLower(input.Email), salt, hash, version)
 	if errors.Is(err, model.ErrEmailTaken) {
 		return echo.NewHTTPError(http.StatusConflict, "Email is already registered")
 	}
@@ -82,22 +79,26 @@ func (h *Controller) Login(c *echo.Context) error {
 		// Keep the password verification work comparable for unknown accounts.
 		credentials.PasswordSalt = make([]byte, saltLength)
 		credentials.PasswordHash = make([]byte, hashLength)
+		credentials.PasswordVersion = currentPasswordVersion
 	}
 
-	hash, err := h.hashPassword(ctx, input.Password, credentials.PasswordSalt)
+	hash, err := h.hashPassword(ctx, input.Password, credentials.PasswordSalt, credentials.PasswordVersion)
 	if err != nil {
 		return err
 	}
 	if subtle.ConstantTimeCompare(hash, credentials.PasswordHash) != 1 || missing {
 		return echo.NewHTTPError(http.StatusUnauthorized, "Invalid email or password")
 	}
+	if credentials.PasswordVersion != currentPasswordVersion {
+		h.upgradePassword(c, credentials.UserID, credentials.PasswordVersion, input.Password)
+	}
 
-	token, err := h.tokens.Issue(credentials.UserID)
+	tokens, err := h.startSession(credentials.UserID)
 	if err != nil {
 		return err
 	}
 	c.Response().Header().Set("Cache-Control", "no-store")
-	return c.JSON(http.StatusOK, response{Status: statusOK, Data: token})
+	return c.JSON(http.StatusOK, response{Status: statusOK, Data: tokens})
 }
 
 func (h *Controller) Me(c *echo.Context) error {
@@ -142,5 +143,19 @@ func validationError(err error) error {
 		status:  http.StatusUnprocessableEntity,
 		code:    "VALIDATION_FAILED",
 		details: map[string]any{"fields": fields},
+	}
+}
+
+// upgradePassword rehashes a verified password with the current scheme. The
+// login has already succeeded, so a failure is logged and the user stays on
+// the old scheme until the next login.
+func (h *Controller) upgradePassword(c *echo.Context, userID string, oldVersion int16, password string) {
+	ctx := c.Request().Context()
+	salt, hash, version, err := h.newPasswordHash(ctx, password)
+	if err == nil {
+		err = h.models.UpdatePassword(ctx, userID, oldVersion, salt, hash, version)
+	}
+	if err != nil {
+		c.Logger().WarnContext(ctx, "failed to upgrade password hash", "error", err)
 	}
 }

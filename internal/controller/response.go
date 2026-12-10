@@ -7,6 +7,8 @@ import (
 
 	"github.com/labstack/echo/v5"
 	echomiddleware "github.com/labstack/echo/v5/middleware"
+
+	"starter-echo/internal/helper"
 )
 
 type responseStatus string
@@ -42,8 +44,12 @@ func (e *apiError) StatusCode() int { return e.status }
 func HandleHTTPError(c *echo.Context, err error) {
 	_, recovered := err.(*echomiddleware.PanicStackError)
 	httpStatusErr := err
-	if recovered {
+	switch {
+	case recovered:
 		httpStatusErr = echo.ErrInternalServerError
+	case helper.ClientClosed(c.Request().Context(), err):
+		err = echo.NewHTTPError(helper.StatusClientClosedRequest, "Client Closed Request")
+		httpStatusErr = err
 	}
 	resp, code := echo.ResolveResponseStatus(c.Response(), httpStatusErr)
 	if resp != nil && resp.Committed {

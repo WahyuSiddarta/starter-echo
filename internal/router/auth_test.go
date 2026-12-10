@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +17,8 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"starter-echo/internal/blacklist"
+	"starter-echo/internal/config"
 	"starter-echo/internal/controller"
 	"starter-echo/internal/helper"
 	"starter-echo/internal/model"
@@ -39,8 +42,8 @@ func TestRegisterLoginAndAuthenticatedUser(t *testing.T) {
 		t.Fatal(err)
 	}
 	tokens := helper.NewTokens(bytes.Repeat([]byte{1}, 32))
-	handlers := controller.New(models, tokens, bytes.Repeat([]byte{2}, 32))
-	e := router.New(slog.New(slog.NewTextHandler(io.Discard, nil)), nil, handlers, tokens)
+	handlers := controller.New(models, tokens, bytes.Repeat([]byte{2}, 32), blacklist.NewPostgres(models))
+	e := router.New(slog.New(slog.NewTextHandler(io.Discard, nil)), nil, handlers, tokens, config.HTTP{}, nil)
 
 	request := func(method, path, body, authorization string, want int) []byte {
 		t.Helper()
@@ -58,11 +61,14 @@ func TestRegisterLoginAndAuthenticatedUser(t *testing.T) {
 
 	const credentials = `{"email":" User@Example.com ","password":"valid long passphrase"}`
 	const email = "user@example.com"
-	const insertUser = `INSERT INTO users \(user_id, email, password_salt, password_hash, created_at\)`
-	const selectCredentials = `SELECT user_id, email, password_salt, password_hash, created_at FROM users WHERE email = \$1`
-	const selectUser = `SELECT user_id, email, created_at FROM users WHERE user_id = \$1`
+	sql := regexp.QuoteMeta
+	insertUser := sql(`INSERT INTO "users" ("user_id", "email", "password_salt", "password_hash", "password_version", "created_at") VALUES`)
+	selectCredentials := sql(`SELECT "users"."user_id", "users"."email", "users"."password_salt", "users"."password_hash", "users"."password_version", "users"."created_at" FROM "users" WHERE "users"."email" = $1 LIMIT $2`)
+	selectUser := sql(`SELECT "users"."user_id", "users"."email", "users"."created_at" FROM "users" WHERE "users"."user_id" = $1`)
+	selectBlacklist := sql(`SELECT "refresh_token_blacklist"."id", "refresh_token_blacklist"."revoked_before" FROM "refresh_token_blacklist" WHERE "refresh_token_blacklist"."id" IN ($1, $2)`)
+	blacklistColumns := []string{"id", "revoked_before"}
 	userColumns := []string{"user_id", "email", "created_at"}
-	credentialColumns := []string{"user_id", "email", "password_salt", "password_hash", "created_at"}
+	credentialColumns := []string{"user_id", "email", "password_salt", "password_hash", "password_version", "created_at"}
 	var userID string
 	var salt, hash []byte
 	var createdAt time.Time
@@ -81,7 +87,7 @@ func TestRegisterLoginAndAuthenticatedUser(t *testing.T) {
 		}), argumentMatcher(func(value driver.Value) bool {
 			hash, _ = value.([]byte)
 			return len(hash) == 32 && !bytes.Contains(hash, []byte("valid long passphrase"))
-		}), argumentMatcher(func(value driver.Value) bool {
+		}), int64(1), argumentMatcher(func(value driver.Value) bool {
 			createdAt, _ = value.(time.Time)
 			return !createdAt.IsZero()
 		})).
@@ -99,25 +105,30 @@ func TestRegisterLoginAndAuthenticatedUser(t *testing.T) {
 		t.Fatalf("unexpected account: %s", registered)
 	}
 	mock.ExpectExec(insertUser).
-		WithArgs(matchUUIDv7, email, sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg()).
+		WithArgs(matchUUIDv7, email, sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg()).
 		WillReturnError(&pgconn.PgError{Code: "23505", ConstraintName: "users_email_key"})
 	request(http.MethodPost, "/auth/register", credentials, "", http.StatusConflict)
 
-	mock.ExpectQuery(selectCredentials).WithArgs(email).
-		WillReturnRows(sqlmock.NewRows(credentialColumns).AddRow(userID, email, salt, hash, createdAt))
+	mock.ExpectQuery(selectCredentials).WithArgs(email, 1).
+		WillReturnRows(sqlmock.NewRows(credentialColumns).AddRow(userID, email, salt, hash, int64(1), createdAt))
 	wrong := request(http.MethodPost, "/auth/login", `{"email":"user@example.com","password":"wrong"}`, "", http.StatusUnauthorized)
-	mock.ExpectQuery(selectCredentials).WithArgs("missing@example.com").
+	mock.ExpectQuery(selectCredentials).WithArgs("missing@example.com", 1).
 		WillReturnRows(sqlmock.NewRows(credentialColumns))
 	unknown := request(http.MethodPost, "/auth/login", `{"email":"missing@example.com","password":"wrong"}`, "", http.StatusUnauthorized)
 	if !bytes.Equal(wrong, unknown) {
 		t.Fatal("invalid credential responses differ")
 	}
 
-	mock.ExpectQuery(selectCredentials).WithArgs(email).
-		WillReturnRows(sqlmock.NewRows(credentialColumns).AddRow(userID, email, salt, hash, createdAt))
+	mock.ExpectQuery(selectCredentials).WithArgs(email, 1).
+		WillReturnRows(sqlmock.NewRows(credentialColumns).AddRow(userID, email, salt, hash, int64(1), createdAt))
 	signedIn := request(http.MethodPost, "/auth/login", credentials, "", http.StatusOK)
 	var login struct {
-		Data helper.AccessToken `json:"data"`
+		Data struct {
+			AccessToken      string `json:"access_token"`
+			TokenType        string `json:"token_type"`
+			RefreshToken     string `json:"refresh_token"`
+			RefreshExpiresIn int64  `json:"refresh_expires_in"`
+		} `json:"data"`
 	}
 	if err := json.Unmarshal(signedIn, &login); err != nil {
 		t.Fatal(err)
@@ -126,9 +137,50 @@ func TestRegisterLoginAndAuthenticatedUser(t *testing.T) {
 	if err != nil || subject != account.Data.UserID || login.Data.TokenType != "Bearer" {
 		t.Fatal("login did not issue a JWT for the registered UUIDv7")
 	}
+	refreshClaims, err := tokens.ParseRefresh(login.Data.RefreshToken)
+	if err != nil || refreshClaims.UserID != userID || login.Data.RefreshExpiresIn <= 0 {
+		t.Fatal("login did not issue a refresh token for the user")
+	}
+
+	// Refresh checks the blacklist and returns a new access token only.
+	refreshBody := func(token string) string { return `{"refresh_token":"` + token + `"}` }
+	mock.ExpectQuery(selectBlacklist).WithArgs(refreshClaims.TokenID, userID).
+		WillReturnRows(sqlmock.NewRows(blacklistColumns))
+	refreshed := request(http.MethodPost, "/auth/refresh", refreshBody(login.Data.RefreshToken), "", http.StatusOK)
+	var renewed struct {
+		Data map[string]any `json:"data"`
+	}
+	if err := json.Unmarshal(refreshed, &renewed); err != nil {
+		t.Fatal(err)
+	}
+	access, _ := renewed.Data["access_token"].(string)
+	if subject, err := tokens.Subject(access); err != nil || subject != userID {
+		t.Fatalf("refresh did not issue an access token: %s", refreshed)
+	}
+	if _, ok := renewed.Data["refresh_token"]; ok {
+		t.Fatalf("refresh returned a new refresh token: %s", refreshed)
+	}
+
+	// A forged token, or an access token, is rejected without reading the blacklist.
+	request(http.MethodPost, "/auth/refresh", refreshBody("forged"), "", http.StatusUnauthorized)
+	request(http.MethodPost, "/auth/refresh", refreshBody(login.Data.AccessToken), "", http.StatusUnauthorized)
+
+	// A blacklisted token ID is rejected.
+	mock.ExpectQuery(selectBlacklist).WithArgs(refreshClaims.TokenID, userID).
+		WillReturnRows(sqlmock.NewRows(blacklistColumns).AddRow(refreshClaims.TokenID, time.Now().UTC()))
+	request(http.MethodPost, "/auth/refresh", refreshBody(login.Data.RefreshToken), "", http.StatusUnauthorized)
+
+	// A user cutoff after the login rejects it; a cutoff before the login does not.
+	mock.ExpectQuery(selectBlacklist).WithArgs(refreshClaims.TokenID, userID).
+		WillReturnRows(sqlmock.NewRows(blacklistColumns).AddRow(userID, time.Now().Add(time.Minute).UTC()))
+	request(http.MethodPost, "/auth/refresh", refreshBody(login.Data.RefreshToken), "", http.StatusUnauthorized)
+	mock.ExpectQuery(selectBlacklist).WithArgs(refreshClaims.TokenID, userID).
+		WillReturnRows(sqlmock.NewRows(blacklistColumns).AddRow(userID, time.Now().Add(-time.Hour).UTC()))
+	request(http.MethodPost, "/auth/refresh", refreshBody(login.Data.RefreshToken), "", http.StatusOK)
+
 	request(http.MethodGet, "/auth/me", "", "", http.StatusUnauthorized)
 	request(http.MethodGet, "/auth/me", "", "Bearer invalid", http.StatusUnauthorized)
-	mock.ExpectQuery(selectUser).WithArgs(userID).
+	mock.ExpectQuery(selectUser).WithArgs(userID, 1).
 		WillReturnRows(sqlmock.NewRows(userColumns).AddRow(userID, email, createdAt))
 	me := request(http.MethodGet, "/auth/me", "", "Bearer "+login.Data.AccessToken, http.StatusOK)
 	if !bytes.Equal(me, registered) {

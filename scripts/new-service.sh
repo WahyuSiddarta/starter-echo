@@ -61,19 +61,14 @@ perl -0pi -e 's{^## Start a new service\n.*?(?=^## )}{}ms' AGENTS.md
 perl -pi -e 's{^This repository is the starter for new Go HTTP services using Echo v5\.}{This repository is the $ENV{NAME} service, a Go HTTP service using Echo v5.}' AGENTS.md
 perl -pi -e 's{^A minimal HTTP service using}{TODO: describe what $ENV{NAME} does. A Go HTTP service using}' README.md
 
-# Write a local .env with fresh secrets. Auth stays off until DATABASE_URL is set.
-cat >.env <<EOF
-PORT=8080
-LOG_LEVEL=info
-LOG_SAMPLE_PERCENT=10
-# Log every database statement while debugging locally.
-LOG_SQL=false
-
-# Set DATABASE_URL, then uncomment JWT_SECRET and PASSWORD_PEPPER to enable auth.
-# DATABASE_URL=postgres://user:password@localhost:5432/$name
-# JWT_SECRET=$(openssl rand -hex 32)
-# PASSWORD_PEPPER=$(openssl rand -hex 32)
-EOF
+# Write the local .env from .env.example, with fresh secrets for this service.
+# Auth stays off until DATABASE_URL is set.
+perl -pi -e 's{^(# DATABASE_URL=.*/)starter$}{$1$ENV{NAME}}' .env.example
+export JWT_SECRET_VALUE=$(openssl rand -hex 32) PEPPER_VALUE=$(openssl rand -hex 32)
+perl -pe '
+	s{^# JWT_SECRET=$}{# JWT_SECRET=$ENV{JWT_SECRET_VALUE}};
+	s{^# PASSWORD_PEPPER=$}{# PASSWORD_PEPPER=$ENV{PEPPER_VALUE}};
+' .env.example >.env
 chmod 600 .env
 
 if command -v gofmt >/dev/null; then
