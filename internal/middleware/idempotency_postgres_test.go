@@ -50,10 +50,6 @@ func TestIdempotencyPostgres(t *testing.T) {
 		runs++
 		return c.String(http.StatusCreated, "created")
 	}, middleware.NewIdempotencyPostgres(models, jobs).Require())
-	// The cleanup job runs in the background, at most once a minute, so its
-	// single DELETE may come at any point.
-	mock.MatchExpectationsInOrder(false)
-	mock.ExpectExec(cleanup).WillReturnResult(sqlmock.NewResult(0, 0))
 	send := func() *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, "/orders", strings.NewReader("{}"))
 		req.Header.Set(middleware.IdempotencyHeader, "key-1")
@@ -69,6 +65,11 @@ func TestIdempotencyPostgres(t *testing.T) {
 		unlock         = `UPDATE idempotency_keys SET locked_until`
 	)
 	empty := func() *sqlmock.Rows { return sqlmock.NewRows([]string{"key", "response"}) }
+
+	// The cleanup job runs in the background, at most once a minute, so its
+	// single DELETE may come at any point.
+	mock.MatchExpectationsInOrder(false)
+	mock.ExpectExec(cleanup).WillReturnResult(sqlmock.NewResult(0, 0))
 
 	// The first request locks the key, runs, stores its response, and unlocks.
 	var stored []byte
