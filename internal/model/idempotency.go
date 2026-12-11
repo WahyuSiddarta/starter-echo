@@ -9,6 +9,17 @@ import (
 	"github.com/skudra-go/ant"
 )
 
+const (
+	// IdempotencyLockTTL bounds how long a crashed instance blocks a key.
+	// It exceeds the server's 90-second write timeout.
+	IdempotencyLockTTL = 2 * time.Minute
+	// IdempotencyStoreTimeout bounds individual idempotency storage calls.
+	IdempotencyStoreTimeout = 2 * time.Second
+)
+
+// ErrIdempotencyLockTaken reports that another request holds the key's lock.
+var ErrIdempotencyLockTaken = errors.New("idempotency key is locked")
+
 // IdempotencyKey is a row of idempotency_keys: the lock and stored response
 // for one idempotency key, used when Redis is not configured.
 type IdempotencyKey struct {

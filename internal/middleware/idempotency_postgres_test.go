@@ -36,7 +36,7 @@ func TestIdempotencyPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	models, err := model.New(db, nil)
+	models, err := model.New(db, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

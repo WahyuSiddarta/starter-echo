@@ -36,12 +36,12 @@ func TestRegisterLoginAndAuthenticatedUser(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	models, err := model.New(db, nil)
+	models, err := model.New(db, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	tokens := helper.NewTokens(bytes.Repeat([]byte{1}, 32))
-	handlers := controller.New(models, tokens, bytes.Repeat([]byte{2}, 32), nil)
+	handlers := controller.New(models, tokens, bytes.Repeat([]byte{2}, 32))
 	e := router.New(slog.New(slog.NewTextHandler(io.Discard, nil)), nil, handlers, tokens, config.HTTP{}, nil)
 
 	request := func(method, path, body, authorization string, want int) []byte {

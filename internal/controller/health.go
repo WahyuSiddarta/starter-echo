@@ -18,22 +18,18 @@ func (*Controller) Health(c *echo.Context) error {
 	return c.JSON(http.StatusOK, response{Status: statusOK, Data: map[string]string{"status": "ok"}})
 }
 
-// Ready reports whether the service can handle requests: it pings the
-// database and, when REDIS_URL is set, Redis. A load balancer or orchestrator uses it to
-// hold traffic until the service is ready, and to take it out of rotation
-// while the database is unreachable.
+// Ready checks the configured PostgreSQL and Redis connections so a load
+// balancer can hold traffic while a dependency is unreachable.
 func (h *Controller) Ready(c *echo.Context) error {
 	if h.models != nil {
-		ctx, cancel := context.WithTimeout(c.Request().Context(), readyTimeout)
-		defer cancel()
-		if err := h.models.Ping(ctx); err != nil {
+		dbCtx, cancelDB := context.WithTimeout(c.Request().Context(), readyTimeout)
+		defer cancelDB()
+		if err := h.models.Ping(dbCtx); err != nil {
 			return echo.NewHTTPError(http.StatusServiceUnavailable, "Database unavailable").Wrap(err)
 		}
-	}
-	if h.blacklistRedis != nil {
-		ctx, cancel := context.WithTimeout(c.Request().Context(), readyTimeout)
-		defer cancel()
-		if err := h.blacklistRedis.Ping(ctx).Err(); err != nil {
+		redisCtx, cancelRedis := context.WithTimeout(c.Request().Context(), readyTimeout)
+		defer cancelRedis()
+		if err := h.models.PingRedis(redisCtx); err != nil {
 			return echo.NewHTTPError(http.StatusServiceUnavailable, "Redis unavailable").Wrap(err)
 		}
 	}

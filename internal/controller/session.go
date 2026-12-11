@@ -57,7 +57,7 @@ func (h *Controller) Refresh(c *echo.Context) error {
 	if err != nil {
 		return echo.NewHTTPError(http.StatusUnauthorized, "Invalid refresh token")
 	}
-	revoked, err := h.refreshRevoked(c.Request().Context(), claims.TokenID, claims.UserID, claims.IssuedAt)
+	revoked, err := h.models.RefreshRevoked(c.Request().Context(), claims.TokenID, claims.UserID, claims.IssuedAt)
 	if err != nil {
 		return err
 	}

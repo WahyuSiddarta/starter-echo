@@ -1,6 +1,7 @@
 package main
 
 import (
+	"database/sql"
 	"log/slog"
 	"net/http"
 	"os"
@@ -35,19 +36,24 @@ func run() int {
 	}
 
 	logger := logging.New(settings.Logging)
-	var models *model.Models
+	var db *sql.DB
 	if settings.Database != nil {
-		db := database.Open(settings.Database)
+		db = database.Open(settings.Database)
 		defer db.Close()
-		var sqlLogger *slog.Logger
-		if settings.Logging.SQL {
-			sqlLogger = logging.NewSQL()
-		}
-		models, err = model.New(db, sqlLogger)
-		if err != nil {
-			logger.Error("Failed to initialize database models", zap.Error(err))
-			return 1
-		}
+	}
+	var sqlLogger *slog.Logger
+	if db != nil && settings.Logging.SQL {
+		sqlLogger = logging.NewSQL()
+	}
+	var blacklistRedis *redis.Client
+	if settings.Redis != nil {
+		blacklistRedis = database.OpenRedis(settings.Redis, model.BlacklistRedisDB)
+		defer blacklistRedis.Close()
+	}
+	models, err := model.New(db, sqlLogger, blacklistRedis)
+	if err != nil {
+		logger.Error("Failed to initialize database models", zap.Error(err))
+		return 1
 	}
 
 	echoLogger := slog.New(zapslog.NewHandler(logger.Core()))
@@ -61,29 +67,18 @@ func run() int {
 	if len(settings.JWTKey) > 0 {
 		tokens = helper.NewTokens(settings.JWTKey)
 	}
-	// The refresh token blacklist is read from Redis database 0 when
-	// REDIS_URL is set, and from PostgreSQL otherwise.
-	var blacklistRedis *redis.Client
-	if settings.Redis != nil {
-		options := *settings.Redis
-		options.DB = controller.BlacklistRedisDB
-		blacklistRedis = redis.NewClient(&options)
-		defer blacklistRedis.Close()
-	}
 	// Idempotency locks and responses live in Redis database 1 when REDIS_URL
 	// is set, and in PostgreSQL otherwise; both are shared by every instance.
 	var idempotency *middleware.Idempotency
 	switch {
 	case settings.Redis != nil:
-		options := *settings.Redis
-		options.DB = middleware.IdempotencyRedisDB
-		idempotencyClient := redis.NewClient(&options)
+		idempotencyClient := database.OpenRedis(settings.Redis, model.IdempotencyRedisDB)
 		defer idempotencyClient.Close()
-		idempotency = middleware.NewIdempotency(idempotencyClient)
-	case models != nil:
+		idempotency = middleware.NewIdempotency(model.NewRedisIdempotencyStore(idempotencyClient))
+	case db != nil:
 		idempotency = middleware.NewIdempotencyPostgres(models, jobs)
 	}
-	handlers := controller.New(models, tokens, settings.PasswordPepper, blacklistRedis)
+	handlers := controller.New(models, tokens, settings.PasswordPepper)
 	server := &http.Server{
 		Addr:              ":" + strconv.Itoa(settings.Port),
 		Handler:           router.New(echoLogger, telegramPool.Enqueue, handlers, tokens, settings.HTTP, idempotency),

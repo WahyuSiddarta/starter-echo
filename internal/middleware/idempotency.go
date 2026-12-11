@@ -15,10 +15,7 @@ import (
 	"time"
 	"uuid"
 
-	"github.com/go-redsync/redsync/v4"
-	"github.com/go-redsync/redsync/v4/redis/goredis/v9"
 	"github.com/labstack/echo/v5"
-	"github.com/redis/go-redis/v9"
 
 	"starter-echo/internal/background"
 	"starter-echo/internal/helper"
@@ -26,30 +23,20 @@ import (
 )
 
 const (
-	// IdempotencyRedisDB is the Redis database that holds idempotency locks and
-	// stored responses, whatever database REDIS_URL names.
-	IdempotencyRedisDB = 1
 	// IdempotencyHeader names the client's key for one logical request.
 	IdempotencyHeader = "Idempotency-Key"
 	// IdempotentReplayedHeader marks a response replayed from storage.
 	IdempotentReplayedHeader = "Idempotent-Replayed"
 
 	// idempotencyTTL is how long a finished response is replayed.
-	idempotencyTTL = 15 * time.Minute
-	// idempotencyLockTTL bounds how long a crashed instance blocks a key. It
-	// exceeds the server's 90-second write timeout.
-	idempotencyLockTTL = 2 * time.Minute
-	maxIdempotencyKey  = 255
-	idempotencyPrefix  = "idempotency:"
-	storeTimeout       = 2 * time.Second
+	idempotencyTTL    = 15 * time.Minute
+	maxIdempotencyKey = 255
+	idempotencyPrefix = "idempotency:"
 	// expiredCleanupInterval spaces out the PostgreSQL store's cleanup jobs.
 	// Expired rows left in the meantime are ignored by reads and taken over
 	// by locks.
 	expiredCleanupInterval = time.Minute
 )
-
-// errLockTaken reports that another request holds the key's lock.
-var errLockTaken = errors.New("idempotency key is locked")
 
 // storedResponse is the response replayed for a repeated request.
 type storedResponse struct {
@@ -64,7 +51,7 @@ type idempotencyStore interface {
 	Get(ctx context.Context, key string) ([]byte, error) // nil, nil when missing
 	Set(ctx context.Context, key string, value []byte, ttl time.Duration) error
 	// Lock takes the key's lock once, without waiting. It returns
-	// errLockTaken when another request holds it.
+	// model.ErrIdempotencyLockTaken when another request holds it.
 	Lock(ctx context.Context, key string) (unlock func(context.Context), err error)
 }
 
@@ -76,14 +63,9 @@ type Idempotency struct {
 	store idempotencyStore
 }
 
-// NewIdempotency stores idempotency data in client, which must use
-// IdempotencyRedisDB. Locks use redsync, so every instance behind a load
-// balancer shares them.
-func NewIdempotency(client *redis.Client) *Idempotency {
-	return &Idempotency{store: &redisIdempotencyStore{
-		client: client,
-		locks:  redsync.New(goredis.NewPool(client)),
-	}}
+// NewIdempotency uses the model's Redis store for locks and responses.
+func NewIdempotency(store *model.RedisIdempotencyStore) *Idempotency {
+	return &Idempotency{store: store}
 }
 
 // NewIdempotencyPostgres stores idempotency data in the idempotency_keys
@@ -135,7 +117,7 @@ func (i *Idempotency) handle(c *echo.Context, next echo.HandlerFunc) error {
 	responseKey, lockKey := idempotencyPrefix+"response:"+scope, idempotencyPrefix+"lock:"+scope
 	fingerprint := hash(c.Request().Method, c.Request().URL.RequestURI(), string(body))
 
-	// Redis work continues if the client disconnects, so a finished response
+	// Storage work continues if the client disconnects, so a finished response
 	// is still stored.
 	ctx := context.WithoutCancel(c.Request().Context())
 
@@ -143,7 +125,7 @@ func (i *Idempotency) handle(c *echo.Context, next echo.HandlerFunc) error {
 		return err
 	}
 	unlock, err := i.store.Lock(ctx, lockKey)
-	if errors.Is(err, errLockTaken) {
+	if errors.Is(err, model.ErrIdempotencyLockTaken) {
 		c.Response().Header().Set("Retry-After", "1")
 		return c.JSON(http.StatusAccepted, pendingResponse{Status: "PENDING", Data: nil, Message: "The request is still being processed"})
 	}
@@ -180,7 +162,7 @@ func (i *Idempotency) handle(c *echo.Context, next echo.HandlerFunc) error {
 			Body:        captured.Bytes(),
 		})
 		if err == nil {
-			setCtx, cancel := context.WithTimeout(ctx, storeTimeout)
+			setCtx, cancel := context.WithTimeout(ctx, model.IdempotencyStoreTimeout)
 			err = i.store.Set(setCtx, responseKey, stored, idempotencyTTL)
 			cancel()
 		}
@@ -193,7 +175,7 @@ func (i *Idempotency) handle(c *echo.Context, next echo.HandlerFunc) error {
 
 // replay writes the stored response for responseKey, if there is one.
 func (i *Idempotency) replay(ctx context.Context, c *echo.Context, responseKey, fingerprint string) (bool, error) {
-	getCtx, cancel := context.WithTimeout(ctx, storeTimeout)
+	getCtx, cancel := context.WithTimeout(ctx, model.IdempotencyStoreTimeout)
 	value, err := i.store.Get(getCtx, responseKey)
 	cancel()
 	if err != nil || value == nil {
@@ -240,47 +222,6 @@ func hash(parts ...string) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-type redisIdempotencyStore struct {
-	client *redis.Client
-	locks  *redsync.Redsync
-}
-
-func (s *redisIdempotencyStore) Get(ctx context.Context, key string) ([]byte, error) {
-	value, err := s.client.Get(ctx, key).Bytes()
-	if errors.Is(err, redis.Nil) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("read idempotent response: %w", err)
-	}
-	return value, nil
-}
-
-func (s *redisIdempotencyStore) Set(ctx context.Context, key string, value []byte, ttl time.Duration) error {
-	return s.client.Set(ctx, key, value, ttl).Err()
-}
-
-func (s *redisIdempotencyStore) Lock(ctx context.Context, key string) (func(context.Context), error) {
-	mutex := s.locks.NewMutex(key, redsync.WithExpiry(idempotencyLockTTL), redsync.WithTries(1))
-	lockCtx, cancel := context.WithTimeout(ctx, storeTimeout)
-	defer cancel()
-	if err := mutex.TryLockContext(lockCtx); err != nil {
-		var taken *redsync.ErrTaken
-		var nodeTaken *redsync.ErrNodeTaken
-		if errors.As(err, &taken) || errors.As(err, &nodeTaken) || errors.Is(err, redsync.ErrFailed) {
-			return nil, errLockTaken
-		}
-		return nil, fmt.Errorf("lock idempotency key: %w", err)
-	}
-	return func(ctx context.Context) {
-		unlockCtx, cancel := context.WithTimeout(ctx, storeTimeout)
-		defer cancel()
-		// An expired lock needs no release; the stored response, not the
-		// lock, decides what repeats receive.
-		_, _ = mutex.UnlockContext(unlockCtx)
-	}, nil
-}
-
 type postgresIdempotencyStore struct {
 	models *model.Models
 	jobs   *background.Runner
@@ -320,19 +261,19 @@ func (s *postgresIdempotencyStore) Set(ctx context.Context, key string, value []
 
 func (s *postgresIdempotencyStore) Lock(ctx context.Context, key string) (func(context.Context), error) {
 	token := uuid.NewV7().String()
-	lockCtx, cancel := context.WithTimeout(ctx, storeTimeout)
+	lockCtx, cancel := context.WithTimeout(ctx, model.IdempotencyStoreTimeout)
 	defer cancel()
-	locked, err := s.models.LockIdempotencyKey(lockCtx, key, token, idempotencyLockTTL)
+	locked, err := s.models.LockIdempotencyKey(lockCtx, key, token, model.IdempotencyLockTTL)
 	if err != nil {
 		return nil, err
 	}
 	if !locked {
-		return nil, errLockTaken
+		return nil, model.ErrIdempotencyLockTaken
 	}
 	return func(ctx context.Context) {
-		unlockCtx, cancel := context.WithTimeout(ctx, storeTimeout)
+		unlockCtx, cancel := context.WithTimeout(ctx, model.IdempotencyStoreTimeout)
 		defer cancel()
-		// A lock left behind expires after idempotencyLockTTL.
+		// A lock left behind expires after model.IdempotencyLockTTL.
 		_ = s.models.UnlockIdempotencyKey(unlockCtx, key, token)
 	}, nil
 }

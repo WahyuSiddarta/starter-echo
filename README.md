@@ -63,7 +63,7 @@ It makes no commit and downloads nothing. Afterwards, describe the service at th
 - `internal/model/` owns domain types and queries, written with the [ant](https://github.com/skudra-go/ant) ORM. Startup injects the shared `*sql.DB` once into `model.Models`.
 - `migrations/` holds the schema as numbered SQL files in `versions/`, applied by `cmd/migrate`.
 - `internal/middleware/idempotency.go` runs repeated requests with the same `Idempotency-Key` once, using Redis database 1 or PostgreSQL.
-- `internal/database/` opens the shared `database/sql` pool using the pgx PostgreSQL driver.
+- `internal/database/` opens the shared PostgreSQL pool using pgx and initializes Redis clients.
 - `internal/logging/` owns Zap setup, sampling, and request logging.
 - `internal/middleware/` contains request middleware, including panic recovery.
 - `internal/router/` configures Echo and registers routes and middleware.

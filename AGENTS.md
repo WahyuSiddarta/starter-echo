@@ -15,15 +15,18 @@ This repository is the starter for new Go HTTP services using Echo v5. Use Go 1.
 
 ## Package layout
 
+Treat these package responsibilities as requirements. When adding or changing code, put each responsibility in its owning package and call it from the packages that need it.
+
 - `main.go` loads validated configuration and wires application dependencies.
 - `server.go` runs the HTTP server and coordinates graceful shutdown.
-- `internal/router` configures Echo and registers routes and middleware.
+- `internal/router` configures Echo, registers controller handlers, and attaches middleware. Keep endpoint workflows in the controller.
 - `internal/background` runs detached in-process jobs using the shared application runner.
-- `internal/config` owns process environment reads, defaults, parsing, and startup validation. Default unset variables and reject blank or invalid required values. Pass typed settings to consumers.
-- `internal/controller` owns HTTP handlers, request and response types, and endpoint business workflows.
-- `internal/helper` contains small shared utilities that do not depend on controllers, models, or database connections.
-- `internal/model` owns domain types and PostgreSQL queries, written with the ant ORM (`github.com/skudra-go/ant`).
-- `internal/database` opens and configures the `database/sql` pool using the pgx PostgreSQL driver.
+- `internal/config` is the single place for application configuration. Keep environment reads, defaults, parsing, validation, and typed settings here. Default unset variables and reject blank or invalid required values. Pass validated settings to consumers.
+- `internal/controller` owns HTTP handlers, request and response types, and endpoint business workflows. Call model methods for storage operations.
+- `internal/helper` contains only small, reusable utilities independent of HTTP handlers, application configuration, feature workflows, and storage.
+- `internal/model` owns domain types and all storage operations, including PostgreSQL queries and transactions, Redis commands, and dependency pings. Use the ant ORM (`github.com/skudra-go/ant`) for PostgreSQL queries.
+- Controllers and middleware use model methods for Redis access. Keep Redis clients and Redis library calls out of both packages.
+- `internal/database` owns connection setup. It opens and configures the PostgreSQL `database/sql` pool using pgx and initializes Redis clients from typed settings. Startup wires the connections into the application and closes them after shutdown drains.
 - `internal/telegram` sends bot messages through a fixed worker pool and a shared Resty client. Submit messages with `Pool.Enqueue` and handle queue-full and shutdown errors.
 - `internal/logging` owns Zap setup, sampling, and request logging. Use one Zap core for JSON logs to stdout, with the `zapslog` adapter for Echo and HTTP server logs. Sample only logs below error level. When `LOG_SQL` is true, ant logs every statement through `logging.NewSQL`, an unsampled debug-level logger on the same stdout; never pass ant `LogValues`, so argument values stay out of logs. Log ordinary HTTP 4xx responses at info level and server failures at error level.
 - `internal/middleware` owns request middleware, including panic recovery. Put Echo JWT verification middleware here when authentication is required. Keep shared JWT signing and verification helpers in `internal/helper`.
@@ -31,13 +34,12 @@ This repository is the starter for new Go HTTP services using Echo v5. Use Go 1.
 ## Shared dependencies and traceability
 
 - Initialize one application-wide `*sql.DB` from `DATABASE_URL` in startup, before wiring features. Inject it once with `model.New(db)`, which wraps it with ant, and close it after shutdown drains. Give features such as auth access through the same shared models.
-- Add model queries as methods on the shared `*model.Models` receiver. Register each table on `model.DB` as an `ant.Table[T]`, name its columns with a package-level `ant.Fields[T]()` value, and declare keys and sensitive columns in the type's `Configure` method. Build conditions with ant's typed helpers such as `ant.Eq(&Users.Email, email)`, never with SQL strings built from input.
+- Add PostgreSQL queries as methods on the shared `*model.Models` receiver. Register each table on `model.DB` as an `ant.Table[T]`, name its columns with a package-level `ant.Fields[T]()` value, and declare keys and sensitive columns in the type's `Configure` method. Build conditions with ant's typed helpers such as `ant.Eq(&Users.Email, email)`, never with SQL strings built from input.
 - The shared ant handle does not track loaded rows. Prefer direct writes, such as `Insert` or `Where(...).Update(...)`, and return the written row when the client needs it. Create an `ant.Session` per request only for load, edit, and `SaveChanges` workflows, and never share a session between requests.
 - Mark password verifiers, tokens, and other secrets with `Sensitive()` in `Configure` and `json:"-"` on the field. Load them only in the query that needs them, and use `Omit` elsewhere.
 - Keep schema changes as numbered plain SQL files in `migrations/versions/`, such as `0003_add_orders.sql`, applied with `go run ./cmd/migrate up`. Never edit an applied migration; add a new one. Keep model types in step with the migrations in the same change.
 - Construct one `*controller.Controller` at startup with `controller.New`. Add handlers in feature-specific files as methods on that shared receiver. Route groups register those methods on the same instance.
 - Call the concrete `*model.Models` methods from controllers so Go to Definition leads to the query implementation. For route tests that need database access, exercise the real model with a mocked SQL connection.
-- Keep endpoint workflows, including registration and login, in the controller package. Put reusable JWT operations in `internal/helper`, request verification in `internal/middleware`, and SQL in `internal/model`.
 
 ## Authentication
 
@@ -47,7 +49,7 @@ This repository is the starter for new Go HTTP services using Echo v5. Use Go 1.
 - Apply `middleware.RequireJWT(tokens)` to every route or route group that uses the authenticated user's identity. Run it before any other middleware that needs the user ID.
 - Login returns a 15-minute access token and a signed refresh token (separate audience, UUIDv7 `jti`) that lasts 30 days from login. Refresh returns only a new access token; refresh tokens never rotate and are not stored. When one expires, the user logs in again.
 - `REDIS_URL` names the Redis server. Each use of Redis picks its own database number in code; give a new use its own database or key prefix.
-- Revoke refresh tokens only through the blacklist, which is maintained by hand: the app reads it and never writes it. The refresh handler checks it in `internal/controller/blacklist.go`. With `REDIS_URL` set it reads only Redis database 0 (`controller.BlacklistRedisDB`), otherwise only the `refresh_token_blacklist` table through `internal/model/blacklist.go`; never fall back from one to the other. If the store fails, fail the refresh.
+- Revoke refresh tokens only through the manually maintained blacklist. Have the refresh handler call the model to read Redis database 0 when `REDIS_URL` is set or the PostgreSQL `refresh_token_blacklist` table when it is unset. If the configured store fails, fail the refresh.
 - Let the guard verify the signature, issuer, audience, expiration, and UUIDv7 subject and store the verified `user_id` in the Echo request context. In protected code, read it directly with `middleware.UserID(c)`. The guard handles missing and invalid credentials before the handler runs.
 
 ## New environment variables
@@ -69,7 +71,7 @@ Idempotency makes a retried request run once. The backend may run as several ins
   5. Stores the response for 15 minutes unless it is a server error (5xx) or the client closed the connection, then releases the lock.
 - Never return an error for a detected repeat: replay the stored response, success or client error, or send `PENDING`. Server errors are not stored, so clients can retry them.
 - Locks expire after 2 minutes, longer than the 90-second write timeout, so a crashed instance cannot block a key for long. Store and lock calls use a context detached from the client, so a finished response is stored even if the client disconnects.
-- With `REDIS_URL` set, locks use redsync and responses live in Redis database 1 (`middleware.IdempotencyRedisDB`) with a Redis TTL. Otherwise both live in the PostgreSQL `idempotency_keys` table:
+- Have the middleware call the model for locks and stored responses. With `REDIS_URL` set, use redsync for locks and store responses in Redis database 1 with a Redis TTL. Otherwise use the PostgreSQL `idempotency_keys` table for both.
   - A lock is the key's row with `locked_until` and an owner `token`. One `INSERT ... ON CONFLICT ... WHERE` creates the row or takes over one whose lock expired and whose response is gone. Unlock only matches the owner's token.
   - Every time comparison uses the database's `now()`, so instances with different clocks agree.
   - PostgreSQL has no TTL. Reads ignore expired rows, and after a read the store starts a `background.Runner` job, at most once a minute per instance and never two at once, that deletes expired, unlocked rows in batches of 500.
@@ -108,10 +110,10 @@ Idempotency makes a retried request run once. The backend may run as several ins
 ## Work on a service
 
 - Register routes and middleware with Echo. Keep endpoint business logic in `internal/controller`. Use controller functions to keep long handlers readable.
-- Keep `GET /health` independent of databases and external services. It returns HTTP 200 with `{"status":"OK","data":{"status":"ok"}}`. `GET /ready` checks dependencies the service cannot work without, currently the database, and returns HTTP 503 while one is unreachable. Add a new hard dependency's check there, with a short timeout.
+- Keep `GET /health` independent of databases and external services. It returns HTTP 200 with `{"status":"OK","data":{"status":"ok"}}`. `GET /ready` checks configured PostgreSQL and Redis through the model and returns HTTP 503 when either is unreachable. Check each new hard dependency with a short timeout.
 - Read the client IP with `c.RealIP()`. It uses the header named by `CLIENT_IP_HEADER`, such as Cloudflare's `CF-Connecting-IP`, and otherwise the direct peer. Never read forwarding headers directly.
 - Allow browser origins only through `CORS_ALLOWED_ORIGINS` and, in development, `CORS_ALLOW_LOCALHOST`. Never allow `*`.
 - Preserve the `PORT` environment variable and default port `8080` unless the service has a different requirement.
-- Keep changes focused. Reuse existing packages and helpers, and add dependencies or directories when the service needs them. Fit a new feature into the existing layout: its workflow in `internal/controller`, request handling in `internal/middleware`, SQL in `internal/model`. Do not add a package per feature.
+- Keep changes focused. Reuse the packages in the Package layout section when adding a feature. Add dependencies or directories when the service needs them.
 - Format Go code with `gofmt`. Prefer source inspection and checks that need no downloads or build caches.
 - Ask before starting the backend, running migrations or live integration tests, accessing services that require credentials or a VPN, or running commands that may download dependencies or populate build caches.
