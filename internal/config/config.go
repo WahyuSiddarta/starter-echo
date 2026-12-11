@@ -3,8 +3,10 @@ package config
 import (
 	"errors"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/redis/go-redis/v9"
@@ -33,54 +35,63 @@ type Logging struct {
 	SQL bool
 }
 
-// Load reads and validates the service's process environment.
+var loadOnce = sync.OnceValues(func() (Config, error) {
+	return load(readEnvironment())
+})
+
+// Load returns the service's validated startup settings. The first call loads
+// them from the environment. Treat the returned settings as read-only.
 func Load() (Config, error) {
-	port, err := strconv.ParseUint(envOrDefault("PORT", "8080"), 10, 16)
+	return loadOnce()
+}
+
+func load(env environment) (Config, error) {
+	port, err := strconv.ParseUint(env.orDefault("PORT", "8080"), 10, 16)
 	if err != nil || port == 0 {
 		return Config{}, errors.New("PORT must be an integer from 1 to 65535")
 	}
 
-	levelText := strings.ToLower(envOrDefault("LOG_LEVEL", "info"))
+	levelText := strings.ToLower(env.orDefault("LOG_LEVEL", "info"))
 	var level zapcore.Level
 	if err := level.UnmarshalText([]byte(levelText)); err != nil || level.String() != levelText || level > zapcore.ErrorLevel {
 		return Config{}, errors.New("LOG_LEVEL must be debug, info, warn, or error")
 	}
 
-	percent, err := strconv.Atoi(envOrDefault("LOG_SAMPLE_PERCENT", "10"))
+	percent, err := strconv.Atoi(env.orDefault("LOG_SAMPLE_PERCENT", "10"))
 	if err != nil || percent < 0 || percent > 100 {
 		return Config{}, errors.New("LOG_SAMPLE_PERCENT must be an integer from 0 to 100")
 	}
 
-	logSQL, err := parseBool("LOG_SQL", "false")
+	logSQL, err := env.parseBool("LOG_SQL", "false")
 	if err != nil {
 		return Config{}, err
 	}
-	httpSettings, err := loadHTTP()
-	if err != nil {
-		return Config{}, err
-	}
-
-	telegram, err := loadTelegram()
+	httpSettings, err := loadHTTP(env)
 	if err != nil {
 		return Config{}, err
 	}
 
-	database, err := loadDatabase()
+	telegram, err := loadTelegram(env)
 	if err != nil {
 		return Config{}, err
 	}
-	redisOptions, err := loadRedis()
+
+	database, err := loadDatabase(env)
 	if err != nil {
 		return Config{}, err
 	}
-	jwtKey, err := loadJWTKey()
+	redisOptions, err := loadRedis(env)
+	if err != nil {
+		return Config{}, err
+	}
+	jwtKey, err := loadJWTKey(env)
 	if err != nil {
 		return Config{}, err
 	}
 	if len(jwtKey) > 0 && database == nil {
 		return Config{}, errors.New("DATABASE_URL is required when JWT_SECRET is configured")
 	}
-	pepper, err := loadPasswordPepper(jwtKey)
+	pepper, err := loadPasswordPepper(env, jwtKey)
 	if err != nil {
 		return Config{}, err
 	}
@@ -97,10 +108,28 @@ func Load() (Config, error) {
 	}, nil
 }
 
-func envOrDefault(name, fallback string) string {
-	value, exists := os.LookupEnv(name)
+type environment map[string]string
+
+func readEnvironment() environment {
+	entries := os.Environ()
+	env := make(environment, len(entries))
+	for _, entry := range entries {
+		name, value, ok := strings.Cut(entry, "=")
+		if ok {
+			// Windows environment keys are case-insensitive.
+			if runtime.GOOS == "windows" {
+				name = strings.ToUpper(name)
+			}
+			env[name] = strings.TrimSpace(value)
+		}
+	}
+	return env
+}
+
+func (env environment) orDefault(name, fallback string) string {
+	value, exists := env[name]
 	if !exists {
 		return fallback
 	}
-	return strings.TrimSpace(value)
+	return value
 }

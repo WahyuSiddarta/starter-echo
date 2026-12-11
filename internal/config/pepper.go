@@ -6,8 +6,8 @@ import (
 	"errors"
 )
 
-func loadPasswordPepper(jwtKey []byte) ([]byte, error) {
-	secret := envOrDefault("PASSWORD_PEPPER", "")
+func loadPasswordPepper(env environment, jwtKey []byte) ([]byte, error) {
+	secret := env.orDefault("PASSWORD_PEPPER", "")
 	if secret == "" {
 		if len(jwtKey) > 0 {
 			return nil, errors.New("PASSWORD_PEPPER is required when JWT_SECRET is configured")

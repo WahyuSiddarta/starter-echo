@@ -32,7 +32,7 @@ func TestPasswordPepper(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Setenv("JWT_SECRET", test.jwt)
 			t.Setenv("PASSWORD_PEPPER", test.pepper)
-			cfg, err := Load()
+			cfg, err := load(readEnvironment())
 			if test.wantError == "" {
 				if err != nil {
 					t.Fatal(err)
@@ -43,7 +43,7 @@ func TestPasswordPepper(t *testing.T) {
 				return
 			}
 			if err == nil || !strings.Contains(err.Error(), test.wantError) {
-				t.Fatalf("Load() error = %v, want it to contain %q", err, test.wantError)
+				t.Fatalf("load error = %v, want it to contain %q", err, test.wantError)
 			}
 		})
 	}

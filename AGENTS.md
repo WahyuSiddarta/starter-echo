@@ -21,7 +21,7 @@ Treat these package responsibilities as requirements. When adding or changing co
 - `server.go` runs the HTTP server and coordinates graceful shutdown.
 - `internal/router` configures Echo, registers controller handlers, and attaches middleware. Keep endpoint workflows in the controller.
 - `internal/background` runs detached in-process jobs using the shared application runner.
-- `internal/config` is the single place for application configuration. Keep environment reads, defaults, parsing, validation, and typed settings here. Default unset variables and reject blank or invalid required values. Pass validated settings to consumers.
+- `internal/config` is the only package that reads application settings from the environment. Capture the environment once at startup, apply defaults, parse and validate it, and retain the typed settings for the lifetime of the process. Pass those settings to consumers through constructors or function arguments. Other packages and commands must use the supplied values and must not read environment variables or `.env` files for application settings. Pass resolved values explicitly into dependencies that offer environment-based defaults.
 - `internal/controller` owns HTTP handlers, request and response types, and endpoint business workflows. Call model methods for storage operations.
 - `internal/helper` contains only small, reusable utilities independent of HTTP handlers, application configuration, feature workflows, and storage.
 - `internal/model` owns domain types and all storage operations, including PostgreSQL queries and transactions, Redis commands, and dependency pings. Use the ant ORM (`github.com/skudra-go/ant`) for PostgreSQL queries.
@@ -55,7 +55,7 @@ Treat these package responsibilities as requirements. When adding or changing co
 ## New environment variables
 
 - When adding an environment variable, add its key to the local `.env` and ask the user for the correct value.
-- Update the bootstrap config checker in `internal/config` to parse and validate the new setting before startup uses it. Pass the validated setting to its consumer through the typed config.
+- Add the new setting to the typed configuration in `internal/config`. Load and validate the value there, then pass it to its consumer during startup.
 
 ## Idempotency
 

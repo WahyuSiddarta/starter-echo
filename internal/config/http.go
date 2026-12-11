@@ -27,16 +27,16 @@ func (h HTTP) CORSEnabled() bool {
 
 var headerNamePattern = regexp.MustCompile(`^[A-Za-z0-9-]+$`)
 
-func loadHTTP() (HTTP, error) {
-	header := envOrDefault("CLIENT_IP_HEADER", "")
+func loadHTTP(env environment) (HTTP, error) {
+	header := env.orDefault("CLIENT_IP_HEADER", "")
 	if header != "" && !headerNamePattern.MatchString(header) {
 		return HTTP{}, errors.New("CLIENT_IP_HEADER must be a header name such as CF-Connecting-IP")
 	}
-	origins, err := parseOrigins(envOrDefault("CORS_ALLOWED_ORIGINS", ""))
+	origins, err := parseOrigins(env.orDefault("CORS_ALLOWED_ORIGINS", ""))
 	if err != nil {
 		return HTTP{}, err
 	}
-	allowLocalhost, err := parseBool("CORS_ALLOW_LOCALHOST", "false")
+	allowLocalhost, err := env.parseBool("CORS_ALLOW_LOCALHOST", "false")
 	if err != nil {
 		return HTTP{}, err
 	}
@@ -65,8 +65,8 @@ func parseOrigins(value string) ([]string, error) {
 }
 
 // parseBool reads a true or false setting.
-func parseBool(name, fallback string) (bool, error) {
-	switch strings.ToLower(envOrDefault(name, fallback)) {
+func (env environment) parseBool(name, fallback string) (bool, error) {
+	switch strings.ToLower(env.orDefault(name, fallback)) {
 	case "true":
 		return true, nil
 	case "false":

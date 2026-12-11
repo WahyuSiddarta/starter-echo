@@ -138,7 +138,7 @@ go run ./cmd/migrate status   # applied and pending migrations
 go run ./cmd/migrate up       # apply pending migrations
 ```
 
-The command reads `DATABASE_URL` from the environment, not from `.env`, so export it first. The migrations are embedded in the binary, so a built `migrate` command also works on a server without the source. To add a migration, create the next numbered file, such as `0003_add_orders.sql`. Never edit a migration that has been applied; add a new one instead.
+Export `DATABASE_URL` before running a migration command that needs a database. The command loads the default connection string through the same configuration package as the server. An explicit `--dsn` overrides it. The migrations are embedded in the binary, so a built `migrate` command also works on a server without the source. To add a migration, create the next numbered file, such as `0003_add_orders.sql`. Never edit a migration that has been applied; add a new one instead.
 
 A database that already had `0001_create_users.sql` applied by hand can record it without running it again with `go run ./cmd/migrate baseline 0001`.
 

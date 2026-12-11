@@ -19,19 +19,19 @@ type Telegram struct {
 	ChannelBuffer int
 }
 
-func loadTelegram() (Telegram, error) {
-	workers, err := strconv.ParseUint(envOrDefault("TELEGRAM_WORKER", "2"), 10, 16)
+func loadTelegram(env environment) (Telegram, error) {
+	workers, err := strconv.ParseUint(env.orDefault("TELEGRAM_WORKER", "2"), 10, 16)
 	if err != nil || workers == 0 {
 		return Telegram{}, errors.New("TELEGRAM_WORKER must be an integer from 1 to 65535")
 	}
-	buffer, err := strconv.ParseUint(envOrDefault("TELEGRAM_CHANNEL_BUFFER", "64"), 10, 16)
+	buffer, err := strconv.ParseUint(env.orDefault("TELEGRAM_CHANNEL_BUFFER", "64"), 10, 16)
 	if err != nil {
 		return Telegram{}, errors.New("TELEGRAM_CHANNEL_BUFFER must be an integer from 0 to 65535")
 	}
 
 	settings := Telegram{
-		BotToken:      envOrDefault("TELEGRAM_BOT_TOKEN", ""),
-		ChatID:        envOrDefault("TELEGRAM_CHAT_ID", ""),
+		BotToken:      env.orDefault("TELEGRAM_BOT_TOKEN", ""),
+		ChatID:        env.orDefault("TELEGRAM_CHAT_ID", ""),
 		WorkerCount:   int(workers),
 		ChannelBuffer: int(buffer),
 	}

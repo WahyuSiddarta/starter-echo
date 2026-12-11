@@ -5,8 +5,8 @@ import (
 	"errors"
 )
 
-func loadJWTKey() ([]byte, error) {
-	secret := envOrDefault("JWT_SECRET", "")
+func loadJWTKey(env environment) ([]byte, error) {
+	secret := env.orDefault("JWT_SECRET", "")
 	if secret == "" {
 		return nil, nil
 	}

@@ -9,8 +9,8 @@ import (
 
 // loadRedis reads REDIS_URL, such as redis://user:password@localhost:6379/0 or
 // rediss:// for TLS. Unset means the app does not use Redis.
-func loadRedis() (*redis.Options, error) {
-	url := envOrDefault("REDIS_URL", "")
+func loadRedis(env environment) (*redis.Options, error) {
+	url := env.orDefault("REDIS_URL", "")
 	if url == "" {
 		return nil, nil
 	}
