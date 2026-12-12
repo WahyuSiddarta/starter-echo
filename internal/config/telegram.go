@@ -12,6 +12,7 @@ var (
 )
 
 // Telegram holds the bot credentials, destination, and worker pool settings.
+// Telegram is required: panic alerts and other notifications go through it.
 type Telegram struct {
 	BotToken      string
 	ChatID        string
@@ -35,15 +36,12 @@ func loadTelegram(env environment) (Telegram, error) {
 		WorkerCount:   int(workers),
 		ChannelBuffer: int(buffer),
 	}
-	if settings.BotToken == "" && settings.ChatID == "" {
-		return settings, nil
-	}
 	if !telegramTokenPattern.MatchString(settings.BotToken) {
-		return Telegram{}, errors.New("TELEGRAM_BOT_TOKEN must be a bot token when Telegram is configured")
+		return Telegram{}, errors.New("TELEGRAM_BOT_TOKEN is required and must be a bot token such as 123456:ABC-DEF")
 	}
 	chatID, err := strconv.ParseInt(settings.ChatID, 10, 64)
 	if (err != nil || chatID == 0) && !telegramUsernamePattern.MatchString(settings.ChatID) {
-		return Telegram{}, errors.New("TELEGRAM_CHAT_ID must be a nonzero numeric chat ID or @username when Telegram is configured")
+		return Telegram{}, errors.New("TELEGRAM_CHAT_ID is required and must be a nonzero numeric chat ID or @username")
 	}
 
 	return settings, nil

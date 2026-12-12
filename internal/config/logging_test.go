@@ -6,16 +6,7 @@ import (
 )
 
 func TestLogSQL(t *testing.T) {
-	t.Setenv("PORT", "8080")
-	t.Setenv("LOG_LEVEL", "info")
-	t.Setenv("LOG_SAMPLE_PERCENT", "10")
-	t.Setenv("TELEGRAM_WORKER", "2")
-	t.Setenv("TELEGRAM_CHANNEL_BUFFER", "64")
-	t.Setenv("DATABASE_URL", "")
-	t.Setenv("JWT_SECRET", "")
-	t.Setenv("PASSWORD_PEPPER", "")
-	t.Setenv("TELEGRAM_BOT_TOKEN", "")
-	t.Setenv("TELEGRAM_CHAT_ID", "")
+	setRequiredEnv(t)
 
 	for value, want := range map[string]bool{"true": true, "TRUE": true, "false": false} {
 		t.Setenv("LOG_SQL", value)

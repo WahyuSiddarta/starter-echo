@@ -6,15 +6,10 @@ import (
 )
 
 func TestDatabaseConfigurationIsIndependentOfJWT(t *testing.T) {
-	t.Setenv("PORT", "8080")
-	t.Setenv("LOG_LEVEL", "info")
-	t.Setenv("LOG_SAMPLE_PERCENT", "10")
-	t.Setenv("TELEGRAM_BOT_TOKEN", "")
-	t.Setenv("TELEGRAM_CHAT_ID", "")
-	t.Setenv("TELEGRAM_WORKER", "2")
-	t.Setenv("TELEGRAM_CHANNEL_BUFFER", "64")
+	setRequiredEnv(t)
 
 	t.Setenv("DATABASE_URL", "postgres://user:password@localhost:5432/starter")
+	t.Setenv("DB_MAX_CONNS", "8")
 	t.Setenv("JWT_SECRET", "")
 	t.Setenv("PASSWORD_PEPPER", "")
 	cfg, err := load(readEnvironment())

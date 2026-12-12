@@ -45,12 +45,9 @@ func (h *Controller) startSession(userID string) (sessionTokens, error) {
 // the blacklist. The refresh token stays the same until it expires; then the
 // user logs in again.
 func (h *Controller) Refresh(c *echo.Context) error {
-	var input refreshRequest
-	if err := decodeAuthBody(c, &input); err != nil {
+	input, err := bindJSON[refreshRequest](c, maxAuthBody)
+	if err != nil {
 		return err
-	}
-	if err := c.Validate(&input); err != nil {
-		return validationError(err)
 	}
 
 	claims, err := h.tokens.ParseRefresh(input.RefreshToken)

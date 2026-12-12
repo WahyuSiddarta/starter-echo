@@ -10,9 +10,17 @@ import (
 	"starter-echo/internal/helper"
 )
 
-// RequestID assigns the request ID and adds request metadata to the context logger.
+// maxRequestIDLength bounds a client-supplied request ID.
+const maxRequestIDLength = 64
+
+// RequestID assigns the request ID and adds request metadata to the context
+// logger. Echo keeps any X-Request-ID the client sends, so this middleware
+// first drops one that is not a plausible ID: longer than 64 characters or
+// with characters outside A-Z, a-z, 0-9, ".", "_", and "-". Echo then
+// generates a new one. IDs such as UUIDs, or those a proxy forwards, pass
+// through, so requests stay traceable across services.
 func RequestID() echo.MiddlewareFunc {
-	return middleware.RequestIDWithConfig(middleware.RequestIDConfig{
+	assign := middleware.RequestIDWithConfig(middleware.RequestIDConfig{
 		RequestIDHandler: func(c *echo.Context, requestID string) {
 			c.SetLogger(c.Logger().With(
 				slog.String("route", c.Path()),
@@ -20,6 +28,30 @@ func RequestID() echo.MiddlewareFunc {
 			))
 		},
 	})
+	return func(next echo.HandlerFunc) echo.HandlerFunc {
+		handler := assign(next)
+		return func(c *echo.Context) error {
+			header := c.Request().Header
+			if id := header.Get(echo.HeaderXRequestID); id != "" && !validRequestID(id) {
+				header.Del(echo.HeaderXRequestID)
+			}
+			return handler(c)
+		}
+	}
+}
+
+func validRequestID(id string) bool {
+	if len(id) > maxRequestIDLength {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		switch b := id[i]; {
+		case b >= 'a' && b <= 'z', b >= 'A' && b <= 'Z', b >= '0' && b <= '9', b == '.', b == '_', b == '-':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // RequestLogger records HTTP requests and logs all server failures at error level.
@@ -30,7 +62,6 @@ func RequestLogger() echo.MiddlewareFunc {
 		LogRemoteIP:      true,
 		LogHost:          true,
 		LogMethod:        true,
-		LogURI:           true,
 		LogUserAgent:     true,
 		LogStatus:        true,
 		LogContentLength: true,
@@ -40,7 +71,8 @@ func RequestLogger() echo.MiddlewareFunc {
 			message := "REQUEST"
 			attrs := []slog.Attr{
 				slog.String("method", values.Method),
-				slog.String("uri", values.URI),
+				// The query keeps its parameters but not sensitive values.
+				slog.String("uri", redactURI(c.Request().URL)),
 				slog.Int("status", values.Status),
 				slog.Duration("latency", values.Latency),
 				slog.String("host", values.Host),

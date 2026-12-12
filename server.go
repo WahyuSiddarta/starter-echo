@@ -13,10 +13,16 @@ import (
 	"go.uber.org/zap"
 
 	"starter-echo/internal/background"
+	"starter-echo/internal/config"
 	"starter-echo/internal/telegram"
 )
 
-func runHTTPServer(server *http.Server, jobs *background.Runner, telegramPool *telegram.Pool, logger *zap.Logger) error {
+// runHTTPServer serves until SIGINT or SIGTERM, then shuts down in two steps.
+// First it calls drain, so GET /ready reports 503, and keeps serving for
+// settings.Delay while load balancers stop routing here. Then it stops
+// accepting connections and background jobs, and drains in-flight requests
+// and jobs within settings.Timeout.
+func runHTTPServer(server *http.Server, jobs *background.Runner, telegramPool *telegram.Pool, drain func(), settings config.Shutdown, logger *zap.Logger) error {
 	signalCtx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
 
@@ -31,15 +37,20 @@ func runHTTPServer(server *http.Server, jobs *background.Runner, telegramPool *t
 	case serveErr = <-serverErr:
 	case <-signalCtx.Done():
 	}
-	if telegramPool != nil {
-		telegramPool.StopAccepting()
-	}
-	jobs.StopAccepting()
+	// A second signal now stops the process immediately.
 	stopSignals()
+	drain()
 
-	const shutdownTimeout = 10 * time.Second
-	logger.Info("Application draining HTTP requests and background jobs", zap.Duration("timeout", shutdownTimeout))
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	if serveErr == nil && settings.Delay > 0 {
+		logger.Info("Application not ready; waiting for load balancers to stop routing here", zap.Duration("delay", settings.Delay))
+		time.Sleep(settings.Delay)
+	}
+
+	telegramPool.StopAccepting()
+	jobs.StopAccepting()
+
+	logger.Info("Application draining HTTP requests and background jobs", zap.Duration("timeout", settings.Timeout))
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), settings.Timeout)
 	defer cancel()
 
 	jobsErr := make(chan error, 1)

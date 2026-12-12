@@ -78,10 +78,26 @@ func run() int {
 	case db != nil:
 		idempotency = middleware.NewIdempotencyPostgres(models, jobs)
 	}
-	handlers := controller.New(models, tokens, settings.PasswordPepper)
+	// Rate limits are kept in this process's memory, per instance.
+	rateLimits := middleware.NewRateLimiter()
+	handlers := controller.New(controller.Dependencies{
+		Models:     models,
+		Tokens:     tokens,
+		Pepper:     settings.PasswordPepper,
+		RateLimits: rateLimits,
+		Jobs:       jobs,
+	})
 	server := &http.Server{
-		Addr:              ":" + strconv.Itoa(settings.Port),
-		Handler:           router.New(echoLogger, telegramPool.Enqueue, handlers, tokens, settings.HTTP, idempotency),
+		Addr: ":" + strconv.Itoa(settings.Port),
+		Handler: router.New(router.Dependencies{
+			Logger:      echoLogger,
+			Handlers:    handlers,
+			Tokens:      tokens,
+			HTTP:        settings.HTTP,
+			Idempotency: idempotency,
+			RateLimits:  rateLimits,
+			PanicAlert:  telegramPool.Enqueue,
+		}),
 		ReadHeaderTimeout: 5 * time.Second,
 		// A request has 90 seconds to send its body and 90 seconds, from the end
 		// of its headers, to receive its response. A kept-alive connection closes
@@ -92,7 +108,7 @@ func run() int {
 		ErrorLog:     slog.NewLogLogger(echoLogger.Handler(), slog.LevelError),
 	}
 
-	if err := runHTTPServer(server, jobs, telegramPool, logger); err != nil {
+	if err := runHTTPServer(server, jobs, telegramPool, handlers.Drain, settings.Shutdown, logger); err != nil {
 		logger.Error("Application stopped with an error", zap.Error(err))
 		return 1
 	}

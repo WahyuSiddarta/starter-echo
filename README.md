@@ -32,7 +32,12 @@ go build -o ./bin/server .
 ./bin/server
 ```
 
-Provide configuration through the process environment. On `SIGINT` or `SIGTERM`, the app stops accepting HTTP connections and background jobs. Active requests and jobs share a 10-second drain deadline. At the deadline, the app closes remaining connections and cancels the job context. Give the process more than 10 seconds before forcing it to exit. Air is for local development and allows up to 12 seconds for shutdown on macOS and Linux.
+Provide configuration through the process environment. On `SIGINT` or `SIGTERM`, shutdown runs in two steps:
+
+1. `GET /ready` starts returning HTTP 503 while the app keeps serving for `SHUTDOWN_DELAY`, so load balancers and Kubernetes stop sending it new requests before the listener closes.
+2. The app stops accepting HTTP connections, Telegram messages, and background jobs. Active requests and jobs share the `SHUTDOWN_TIMEOUT` drain deadline. At the deadline, the app closes remaining connections and cancels the job context.
+
+Give the process more than `SHUTDOWN_DELAY` plus `SHUTDOWN_TIMEOUT` before forcing it to exit; in Kubernetes, set `terminationGracePeriodSeconds` above that sum. A second signal during shutdown stops the process at once. Air is for local development and allows up to 12 seconds for shutdown on macOS and Linux, so keep `SHUTDOWN_DELAY=0s` locally.
 
 ## Start a new repository
 
@@ -46,11 +51,11 @@ The script copies the starter's files, including uncommitted changes but not ign
 
 - sets the module path and rewrites imports,
 - names the binary, README title, and JWT issuer and audience after the last part of the module path (`billing`),
-- writes a new `.env` with fresh `JWT_SECRET` and `PASSWORD_PEPPER` values, with auth commented out until you set `DATABASE_URL`,
+- writes a new `.env` with fresh `JWT_SECRET` and `PASSWORD_PEPPER` values, with auth commented out until you set `DATABASE_URL` and `DB_MAX_CONNS`,
 - removes this section, the starter-only agent instructions, and the script itself,
 - runs `git init` on the `main` branch.
 
-It makes no commit and downloads nothing. Afterwards, describe the service at the top of its README, review the files, and make the first commit. Add a remote with `git remote add origin <url>` when the repository exists on your Git host.
+It makes no commit and downloads nothing. The service does not start until you set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` in its `.env`. Afterwards, describe the service at the top of its README, review the files, and make the first commit. Add a remote with `git remote add origin <url>` when the repository exists on your Git host.
 
 ## Layout
 
@@ -83,7 +88,7 @@ Handle the returned submission error, including `background.ErrShuttingDown`. Us
 
 ## Send Telegram messages
 
-Set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` in your local `.env` when enabling Telegram. Use a numeric chat ID or a supported Telegram `@username`. Leave both settings empty or unset to disable the integration. Startup validates these settings without contacting Telegram.
+Telegram is required. Set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` in your local `.env` and in every deployment. Use a numeric chat ID or a supported Telegram `@username`. Startup stops with an error when either is missing or invalid, and validates them without contacting Telegram.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -92,23 +97,33 @@ Set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` in your local `.env` when enabli
 
 With the defaults, the pool can hold up to 66 messages total when 64 are queued and 2 are in flight. A buffer of zero allows immediate handoffs to ready workers.
 
-Startup creates one pool when Telegram is configured. Pass that pool to code that triggers notifications and call `pool.Enqueue(text)`. A successful enqueue confirms admission to the in-memory queue. Handle `telegram.ErrQueueFull` when the pool cannot accept a message and `telegram.ErrShuttingDown` after shutdown begins. Workers log delivery failures.
+Startup creates one pool. Pass that pool to code that triggers notifications and call `pool.Enqueue(text)`. A successful enqueue confirms admission to the in-memory queue. Handle `telegram.ErrQueueFull` when the pool cannot accept a message and `telegram.ErrShuttingDown` after shutdown begins. Workers log delivery failures.
 
-On shutdown, the queue stops accepting messages and workers drain accepted messages within the application's shared 10-second deadline. Each send has a five-second timeout and uses the worker context, which is cancelled at the shutdown deadline.
+On shutdown, the queue stops accepting messages and workers drain accepted messages within the application's shared `SHUTDOWN_TIMEOUT` deadline. Each send has a five-second timeout and uses the worker context, which is cancelled at the shutdown deadline.
 
 ## Request panic recovery
 
 The panic log includes the matched route, concrete URL path, HTTP method and status, request ID, panic error, and the current goroutine's stack. The path excludes the query string. The log also records whether the response had already been committed. If the response is still writable, the API returns HTTP 500 with `status: ERR` and `data.code: PANIC_RECOVERED`. Ordinary handler errors use the standard HTTP error path.
 
-If Telegram is configured, the recovery middleware queues an alert with the route pattern, request ID, HTTP status, and a bounded stack trace. The panic error text stays in the application log. It logs a queueing failure and continues sending the HTTP response.
+The recovery middleware queues a Telegram alert with the route pattern, request ID, HTTP status, and a bounded stack trace. The panic error text stays in the application log. It logs a queueing failure and continues sending the HTTP response.
 
 ## Rate limiting
 
-Use `middleware.GlobalRateLimiter(&rate, &burst)` on public routes or route groups. The rate counts requests per minute and the burst sets the bucket capacity. The public limiter keys on the client IP; see [Proxies and browsers](#proxies-and-browsers) for how the app finds it behind a proxy.
+Startup creates one `*middleware.RateLimiter`, which keeps its state in process memory. Each instance has its own budget, so N instances behind a load balancer allow up to N times the configured rate. It uses GCRA and forgets keys whose budget is full again.
 
-For authenticated routes, call `middleware.RateLimiterMiddleware(&rate, &burst, window, middleware.UserID)` after `middleware.RequireJWT(tokens)`. The rate limiter uses the verified caller's UUIDv7. Give each route group its own middleware instance when it needs an independent budget.
+A `middleware.Rate` allows `Requests` per `Per` on average, with up to `Burst` at once:
 
-An exhausted bucket returns the standard HTTP 429 error response, rate-limit headers, and `Retry-After`. Buckets are local to the process. The starter leaves the policy and route selection to each service.
+```go
+rate := middleware.Rate{Requests: 10, Per: time.Minute, Burst: 5} // 5 at once, then one every 6 seconds
+group.POST("/search", handlers.Search, limits.PerIP("search", rate))
+group.POST("/orders", handlers.CreateOrder, middleware.RequireJWT(tokens), limits.PerUser("orders", rate))
+```
+
+The name identifies the budget: routes that use the same name share it. `PerIP` keys on the client IP; see [Proxies and browsers](#proxies-and-browsers) for how the app finds it behind a proxy. `PerUser` keys on the verified user ID, so register it after `RequireJWT`. For a limit on request content, call `limits.Check(c, name, identity, rate)` in the handler, as login does for the email address. An invalid rate panics at startup.
+
+Responses carry `X-RateLimit-Limit` (the burst) and `X-RateLimit-Remaining`, or `X-Private-RateLimit-*` for per-user limits. An exhausted budget returns the standard HTTP 429 error response with `Retry-After`.
+
+Registration, login, and refresh each have a per-IP limit. Login also allows each email address 10 attempts at once, then one every 6 minutes, from any IP, so credential stuffing spread across many addresses still slows down.
 
 ## Proxies and browsers
 
@@ -123,13 +138,13 @@ Browsers may call the API from the origins in `CORS_ALLOWED_ORIGINS`, such as `h
 
 ## Health and readiness
 
-`GET /health` returns HTTP 200 while the process runs and checks nothing else. Use it as a liveness probe. `GET /ready` also pings the database and, when `REDIS_URL` is set, Redis, each with a 2-second limit, and returns HTTP 503 while one is unreachable. Use it as a readiness probe or load balancer health check, so traffic waits until the app can serve it.
+`GET /health` returns HTTP 200 while the process runs and checks nothing else. Use it as a liveness probe. `GET /ready` also pings the database and, when `REDIS_URL` is set, Redis, each with a 2-second limit, and returns HTTP 503 while one is unreachable or once shutdown has started. Use it as a readiness probe or load balancer health check, so traffic waits until the app can serve it.
 
-The server allows 90 seconds to read a request and 90 seconds to write its response, and closes kept-alive connections after 90 idle seconds. A request whose client disconnects is logged with status 499 at info level, not as a server error.
+The server allows 90 seconds to read a request and 90 seconds to write its response, and closes kept-alive connections after 90 idle seconds. Each request's context is cancelled after 60 seconds, which stops its database and Redis calls; a handler that returns the resulting error gets HTTP 503. A request whose client disconnects is logged with status 499 at info level, not as a server error.
 
 ## PostgreSQL authentication
 
-Set `DATABASE_URL` to your PostgreSQL URL and `JWT_SECRET` to 32 random bytes encoded as 64 hexadecimal characters. You can generate a secret with `openssl rand -hex 32`. The app creates one shared PostgreSQL pool whenever `DATABASE_URL` is set. Set `JWT_SECRET` to enable auth routes, which receive the same shared models. Auth also requires `PASSWORD_PEPPER`, a second, different secret in the same format (`openssl rand -hex 32`). Startup validates all three settings.
+Set `DATABASE_URL` to your PostgreSQL URL, `DB_MAX_CONNS` to the pool size, and `JWT_SECRET` to 32 random bytes encoded as 64 hexadecimal characters. You can generate a secret with `openssl rand -hex 32`. The app creates one shared PostgreSQL pool whenever `DATABASE_URL` is set. Set `JWT_SECRET` to enable auth routes, which receive the same shared models. Auth also requires `PASSWORD_PEPPER`, a second, different secret in the same format (`openssl rand -hex 32`). Startup validates all three settings.
 
 Apply the schema before using the auth endpoints. Migrations are numbered SQL files in `migrations/versions/`, applied by ant's migration runner, which records each one in the `ant_migrations` table and takes a lock so two deploys cannot migrate at once.
 
@@ -147,15 +162,16 @@ A database that already had `0001_create_users.sql` applied by hand can record i
 | `POST /auth/register` | JSON with `email` and `password` | HTTP 201 with the public user under `data` |
 | `POST /auth/login` | JSON with `email` and `password` | HTTP 200 with `data.access_token`, `data.token_type`, `data.expires_in`, `data.refresh_token`, and `data.refresh_expires_in` |
 | `POST /auth/refresh` | JSON with `refresh_token` | HTTP 200 with a new `data.access_token`, `data.token_type`, and `data.expires_in` |
+| `POST /auth/logout` | JSON with `refresh_token` | HTTP 200 with `data: null`; the refresh token no longer works |
 | `GET /auth/me` | `Authorization: Bearer <access_token>` | HTTP 200 with the authenticated user under `data` |
 
-Registration requires a password of 15 to 128 characters. The app keys the password with `PASSWORD_PEPPER` using HMAC-SHA256, hashes the result with Argon2id and a random per-user salt, and assigns a UUIDv7 `user_id`. The pepper stays out of the database, so a leaked database alone does not allow offline password guessing. Keep the pepper safe: losing it makes every stored password fail to verify. Each user row records which hashing scheme made its hash in `password_version`. When the hashing settings change, a new version is added and becomes current: a user's next successful login rehashes the password with it, while older hashes keep verifying with their own settings. Login issues a 15-minute JWT with that ID as `sub`. The JWT middleware validates the signature, issuer, audience, expiration, and subject before protected handlers run. Those handlers read the verified user ID with `middleware.UserID(c)`. Registration, login, and refresh each have a separate per-IP rate limit.
+Registration requires a password of 15 to 128 characters. Password hashing runs at most one hash per usable CPU (`GOMAXPROCS`), which also bounds its memory to 19 MiB per hash. A login or registration waits up to 10 seconds for a free slot, then gets HTTP 503. The app keys the password with `PASSWORD_PEPPER` using HMAC-SHA256, hashes the result with Argon2id and a random per-user salt, and assigns a UUIDv7 `user_id`. The pepper stays out of the database, so a leaked database alone does not allow offline password guessing. Keep the pepper safe: losing it makes every stored password fail to verify. Each user row records which hashing scheme made its hash in `password_version`. When the hashing settings change, a new version is added and becomes current: a user's next successful login rehashes the password with it, while older hashes keep verifying with their own settings. Login issues a 15-minute JWT with that ID as `sub`. The JWT middleware validates the signature, issuer, audience, expiration, and subject before protected handlers run. Those handlers read the verified user ID with `middleware.UserID(c)`. Registration, login, and refresh each have a separate per-IP rate limit, and login also has a per-email limit; see [Rate limiting](#rate-limiting). Token checks allow 30 seconds of clock difference between instances.
 
-Access tokens last 15 minutes. To get a new one, the client sends its refresh token to `POST /auth/refresh`, which works whether or not the old access token has expired. The refresh token is a signed token, separate from access tokens, that lasts 30 days from login and never changes; then the user logs in again. Refresh tokens are not stored. To log out, the client deletes its tokens. Store the refresh token where scripts on other origins cannot read it, and send it only to the refresh endpoint.
+Access tokens last 15 minutes. To get a new one, the client sends its refresh token to `POST /auth/refresh`, which works whether or not the old access token has expired. The refresh token is a signed token, separate from access tokens, that lasts 30 days from login and never changes; then the user logs in again. Refresh tokens are not stored. To log out, the client sends its refresh token to `POST /auth/logout`, which adds the token's ID to the blacklist until the token expires, then deletes both tokens. The access token keeps working until it expires, at most 15 minutes. Logging out an already revoked token succeeds. Store the refresh token where scripts on other origins cannot read it, and send it only to the refresh endpoint.
 
 ### Revoking refresh tokens
 
-Refresh checks a blacklist that you maintain by hand; the app only reads it. With `REDIS_URL` set it reads Redis database 0, whatever database the URL names, and ignores PostgreSQL, and otherwise it reads the `refresh_token_blacklist` table. If the configured store is unreachable, refresh fails with HTTP 500 rather than skip the check. A revoked login keeps its current access token until it expires, at most 15 minutes.
+Refresh checks a blacklist. Logout adds token IDs to it, and you can add entries by hand. With `REDIS_URL` set it reads Redis database 0, whatever database the URL names, and ignores PostgreSQL, and otherwise it reads the `refresh_token_blacklist` table. If the configured store is unreachable, refresh fails with HTTP 500 rather than skip the check. A revoked login keeps its current access token until it expires, at most 15 minutes.
 
 An entry is either a refresh token's ID, its `jti` claim, which revokes that login, or a user ID, which revokes the user's refresh tokens issued before a cutoff. Logins after the cutoff work normally. Entries older than 30 days no longer revoke anything that has not expired.
 
@@ -169,8 +185,9 @@ redis-cli -n 0 SET refresh_blacklist:<user_id> "$(date +%s)" EX 2592000    # all
 -- PostgreSQL, when REDIS_URL is not set. revoked_before defaults to now().
 INSERT INTO refresh_token_blacklist (id, note) VALUES ('<token_id>', 'leaked token');
 INSERT INTO refresh_token_blacklist (id, note) VALUES ('<user_id>', 'account compromised');
-DELETE FROM refresh_token_blacklist WHERE revoked_before < now() - interval '30 days';
 ```
+
+Logout entries in Redis expire with their token. In PostgreSQL, after a logout the app starts a background job, at most once an hour per instance, that deletes rows older than the 30-day token lifetime plus an hour, including old manual entries, which no longer revoke anything.
 
 A user ID key in Redis holds a Unix time in seconds; any other value revokes all of that user's refresh tokens until the key is removed.
 
@@ -199,22 +216,45 @@ JSON responses use `status` of `OK`, `ERR`, or `WARN`, and `PENDING` for a repea
 Every error response, including validation failures, uses the same shape. A failed validation returns HTTP 422:
 
 ```json
-{"status":"ERR","data":{"code":"VALIDATION_FAILED","fields":[{"field":"password","code":"MIN","param":"15"}]},"message":"Unprocessable Entity"}
+{"status":"ERR","data":{"code":"VALIDATION_FAILED","fields":[{"field":"password","code":"MIN_LENGTH","min":15}]},"message":"Unprocessable Entity"}
 ```
+
+Each field has a stable `code`, with the rule's parameter under its own name:
+
+| Rule | Code | Parameter |
+| --- | --- | --- |
+| `required` | `REQUIRED` | |
+| `email`, `url`, `uuid` | `INVALID_EMAIL`, `INVALID_URL`, `INVALID_UUID` | |
+| `oneof` | `INVALID_CHOICE` | `allowed` |
+| `len` | `INVALID_LENGTH` | `length` |
+| `min`, `gte` | `MIN_LENGTH` for strings, slices, and maps; `MIN_VALUE` for numbers | `min` |
+| `max`, `lte` | `MAX_LENGTH` or `MAX_VALUE` | `max` |
+| `gt`, `lt` | `MIN_VALUE_EXCLUSIVE`, `MAX_VALUE_EXCLUSIVE` (or `_LENGTH_` for sizes) | `min`, `max` |
+| any other rule | `INVALID` | |
+
+Add a case to `internal/controller/validation.go` when a request uses a new rule.
 
 Request bodies are limited to 5 MiB. A larger body returns HTTP 413. The auth endpoints accept at most 16 KiB.
 
 ## Validate JSON requests
 
-After decoding a JSON body into a typed request struct, call `c.Validate(&request)` to apply its `validate` tags. Echo uses the shared `go-playground/validator/v10` instance configured in `main.go`.
+Decode and validate a JSON body with the controller's `bindJSON` helper:
 
 ```go
 type amountRequest struct {
 	Amount *float64 `json:"amount" validate:"required,gte=1"`
 }
+
+func (h *Controller) Pay(c *echo.Context) error {
+	input, err := bindJSON[amountRequest](c, 16<<10)
+	if err != nil {
+		return err
+	}
+	// ...
+}
 ```
 
-Use the returned field names, rule tags, and parameters to map failures to your API's error codes for translation.
+It returns HTTP 415 for a content type other than `application/json`, 413 for a body over the limit, 400 for malformed JSON or a value of the wrong type, and 422 with the field codes above when validation fails. Fields the request type does not define are ignored, so clients can send extra data; mark every field the endpoint needs with `required`, and use a pointer when zero is a valid value, so a missing field fails validation. A request type with a `normalize()` method, such as one that trims and lowercases an email, has it called between decoding and validation.
 
 ## Configuration
 
@@ -227,6 +267,12 @@ The service loads and validates these process environment variables before initi
 | `LOG_SAMPLE_PERCENT` | `10`    | Whole number from `0` to `100`   |
 | `LOG_SQL`            | `false` | `true` or `false`                |
 | `CLIENT_IP_HEADER`     | none    | A header name, such as `CF-Connecting-IP` |
+| `SHUTDOWN_DELAY`       | `0s`    | Duration from `0s` to `1m` that `/ready` reports 503 before the listener closes |
+| `SHUTDOWN_TIMEOUT`     | `10s`   | Duration from `1s` to `5m` to drain requests and background jobs |
+| `TELEGRAM_BOT_TOKEN`   | required | A bot token, such as `123456:ABC-DEF` |
+| `TELEGRAM_CHAT_ID`     | required | A nonzero numeric chat ID or `@username` |
+| `DATABASE_URL`         | none    | `postgres://` or `postgresql://` URL |
+| `DB_MAX_CONNS`         | required with `DATABASE_URL` | Whole number from `1` to `65535`; the pool's open connections per instance |
 | `REDIS_URL`            | none    | `redis://` or `rediss://` URL of the Redis server. The database in the URL is ignored: the refresh token blacklist uses database 0 and idempotency database 1 |
 | `CORS_ALLOWED_ORIGINS` | none    | Comma-separated origins, such as `https://app.example.com` |
 | `CORS_ALLOW_LOCALHOST` | `false` | `true` or `false`                |
@@ -242,6 +288,10 @@ c.Logger().ErrorContext(c.Request().Context(), "failed to refresh cache", "error
 ```
 
 The controller logger already includes `route` and `request_id`.
+
+The request ID is the client's `X-Request-ID` when it is at most 64 characters of letters, digits, `.`, `_`, and `-`, such as a UUID or an ID forwarded by a proxy. Otherwise the app generates one. The ID is returned in the `X-Request-ID` response header.
+
+The request log's `uri` keeps the path and query, but replaces the values of sensitive query parameters with `REDACTED`: names containing `token`, `password`, `secret`, `apikey`, `signature`, `auth`, `session`, `credential`, `jwt`, or `otp`, and the names `code`, `key`, `sig`, `pin`, and `state`, ignoring case, `-`, and `_`. Extend the lists in `internal/logging/redact.go` when a service uses other secret parameters.
 
 Set `LOG_SQL=true` to log every database statement while debugging locally. These lines are named `sql` and ignore `LOG_LEVEL` and `LOG_SAMPLE_PERCENT`: successful statements log at debug level, statements slower than 200 ms at warning level, and failures at error level. They include the SQL text and duration but never argument values. Leave it off in production, where PostgreSQL's `log_min_duration_statement` and `pg_stat_statements` are better tools for slow queries.
 

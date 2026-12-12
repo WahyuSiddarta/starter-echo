@@ -40,7 +40,7 @@ func TestIPExtractor(t *testing.T) {
 
 func TestCORS(t *testing.T) {
 	settings := config.HTTP{CORSOrigins: []string{"https://app.example.com"}, CORSAllowLocalhost: true}
-	e := New(slog.New(slog.NewTextHandler(io.Discard, nil)), nil, controller.New(nil, nil, nil), nil, settings, nil)
+	e := New(Dependencies{Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Handlers: controller.New(controller.Dependencies{}), HTTP: settings})
 
 	for origin, allowed := range map[string]bool{
 		"https://app.example.com":  true,
@@ -61,7 +61,7 @@ func TestCORS(t *testing.T) {
 }
 
 func TestSecurityHeaders(t *testing.T) {
-	e := New(slog.New(slog.NewTextHandler(io.Discard, nil)), nil, controller.New(nil, nil, nil), nil, config.HTTP{}, nil)
+	e := New(Dependencies{Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Handlers: controller.New(controller.Dependencies{})})
 	res := httptest.NewRecorder()
 	e.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/health", nil))
 	for header, want := range map[string]string{

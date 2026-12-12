@@ -16,6 +16,10 @@ const (
 	// RefreshTokenTTL is how long a login lasts. The refresh token never
 	// changes; when it expires, the user logs in again.
 	RefreshTokenTTL = 30 * 24 * time.Hour
+	// clockSkew is how far instance clocks may disagree. Without it, a token
+	// issued by an instance whose clock runs ahead fails the issued-at check
+	// on another instance until the clocks catch up.
+	clockSkew = 30 * time.Second
 )
 
 var ErrInvalidToken = errors.New("invalid access token")
@@ -28,9 +32,10 @@ type AccessToken struct {
 
 // RefreshClaims are the verified claims of a refresh token.
 type RefreshClaims struct {
-	UserID   string
-	TokenID  string
-	IssuedAt time.Time
+	UserID    string
+	TokenID   string
+	IssuedAt  time.Time
+	ExpiresAt time.Time
 }
 
 // Tokens issues and verifies access and refresh tokens. The two use separate
@@ -49,6 +54,7 @@ func NewTokens(key []byte) *Tokens {
 			jwt.WithAudience(aud),
 			jwt.WithExpirationRequired(),
 			jwt.WithIssuedAt(),
+			jwt.WithLeeway(clockSkew),
 			jwt.WithStrictDecoding(),
 		)
 	}
@@ -104,7 +110,12 @@ func (t *Tokens) ParseRefresh(value string) (RefreshClaims, error) {
 	if err != nil || !isUUIDv7(claims.ID) {
 		return RefreshClaims{}, ErrInvalidToken
 	}
-	return RefreshClaims{UserID: claims.Subject, TokenID: claims.ID, IssuedAt: claims.IssuedAt.Time}, nil
+	return RefreshClaims{
+		UserID:    claims.Subject,
+		TokenID:   claims.ID,
+		IssuedAt:  claims.IssuedAt.Time,
+		ExpiresAt: claims.ExpiresAt.Time,
+	}, nil
 }
 
 func (t *Tokens) verify(parser *jwt.Parser, value string) (jwt.RegisteredClaims, error) {

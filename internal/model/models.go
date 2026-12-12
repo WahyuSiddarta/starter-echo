@@ -70,3 +70,9 @@ func (m *Models) PingRedis(ctx context.Context) error {
 	}
 	return m.blacklistRedis.Ping(ctx).Err()
 }
+
+// UsesRedisBlacklist reports whether the refresh token blacklist is in Redis
+// rather than PostgreSQL.
+func (m *Models) UsesRedisBlacklist() bool {
+	return m.blacklistRedis != nil
+}

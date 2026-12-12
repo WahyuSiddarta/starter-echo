@@ -8,7 +8,6 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/redis/go-redis/v9"
 	"go.uber.org/zap/zapcore"
 )
@@ -19,7 +18,9 @@ type Config struct {
 	Logging  Logging
 	HTTP     HTTP
 	Telegram Telegram
-	Database *pgx.ConnConfig
+	Shutdown Shutdown
+	// Database is nil unless DATABASE_URL is set.
+	Database *Database
 	// Redis is nil unless REDIS_URL is set.
 	Redis  *redis.Options
 	JWTKey []byte
@@ -76,6 +77,11 @@ func load(env environment) (Config, error) {
 		return Config{}, err
 	}
 
+	shutdown, err := loadShutdown(env)
+	if err != nil {
+		return Config{}, err
+	}
+
 	database, err := loadDatabase(env)
 	if err != nil {
 		return Config{}, err
@@ -101,6 +107,7 @@ func load(env environment) (Config, error) {
 		Logging:        Logging{Level: level, SamplePercent: percent, SQL: logSQL},
 		HTTP:           httpSettings,
 		Telegram:       telegram,
+		Shutdown:       shutdown,
 		Database:       database,
 		Redis:          redisOptions,
 		JWTKey:         jwtKey,

@@ -11,7 +11,6 @@ import (
 
 	"github.com/labstack/echo/v5"
 
-	"starter-echo/internal/config"
 	"starter-echo/internal/controller"
 	"starter-echo/internal/router"
 )
@@ -20,10 +19,14 @@ func TestRecoverAlertsAndKeepsServing(t *testing.T) {
 	var alerts []string
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&logs, nil))
-	handler := router.New(logger, func(text string) error {
-		alerts = append(alerts, text)
-		return nil
-	}, controller.New(nil, nil, nil), nil, config.HTTP{}, nil)
+	handler := router.New(router.Dependencies{
+		Logger:   logger,
+		Handlers: controller.New(controller.Dependencies{}),
+		PanicAlert: func(text string) error {
+			alerts = append(alerts, text)
+			return nil
+		},
+	})
 	handler.GET("/panic/:id", func(*echo.Context) error {
 		panic(echo.NewHTTPError(http.StatusBadRequest, "private panic detail"))
 	})

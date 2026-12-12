@@ -19,8 +19,12 @@ func (*Controller) Health(c *echo.Context) error {
 }
 
 // Ready checks the configured PostgreSQL and Redis connections so a load
-// balancer can hold traffic while a dependency is unreachable.
+// balancer can hold traffic while a dependency is unreachable. Once shutdown
+// starts, it reports 503 so the load balancer stops routing here.
 func (h *Controller) Ready(c *echo.Context) error {
+	if h.draining.Load() {
+		return echo.NewHTTPError(http.StatusServiceUnavailable, "Shutting down")
+	}
 	if h.models != nil {
 		dbCtx, cancelDB := context.WithTimeout(c.Request().Context(), readyTimeout)
 		defer cancelDB()

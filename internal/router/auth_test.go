@@ -17,7 +17,6 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"starter-echo/internal/config"
 	"starter-echo/internal/controller"
 	"starter-echo/internal/helper"
 	"starter-echo/internal/model"
@@ -41,8 +40,8 @@ func TestRegisterLoginAndAuthenticatedUser(t *testing.T) {
 		t.Fatal(err)
 	}
 	tokens := helper.NewTokens(bytes.Repeat([]byte{1}, 32))
-	handlers := controller.New(models, tokens, bytes.Repeat([]byte{2}, 32))
-	e := router.New(slog.New(slog.NewTextHandler(io.Discard, nil)), nil, handlers, tokens, config.HTTP{}, nil)
+	handlers := controller.New(controller.Dependencies{Models: models, Tokens: tokens, Pepper: bytes.Repeat([]byte{2}, 32)})
+	e := router.New(router.Dependencies{Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Handlers: handlers, Tokens: tokens})
 
 	request := func(method, path, body, authorization string, want int) []byte {
 		t.Helper()
@@ -176,6 +175,22 @@ func TestRegisterLoginAndAuthenticatedUser(t *testing.T) {
 	mock.ExpectQuery(selectBlacklist).WithArgs(refreshClaims.TokenID, userID).
 		WillReturnRows(sqlmock.NewRows(blacklistColumns).AddRow(userID, time.Now().Add(-time.Hour).UTC()))
 	request(http.MethodPost, "/auth/refresh", refreshBody(login.Data.RefreshToken), "", http.StatusOK)
+
+	// Logout blacklists the refresh token's ID; a forged token is rejected.
+	insertBlacklist := sql(`INSERT INTO refresh_token_blacklist (id, note) VALUES ($1, 'logout')`)
+	mock.ExpectExec(insertBlacklist).WithArgs(refreshClaims.TokenID).WillReturnResult(sqlmock.NewResult(0, 1))
+	if body := request(http.MethodPost, "/auth/logout", refreshBody(login.Data.RefreshToken), "", http.StatusOK); !bytes.Contains(body, []byte(`"data":null`)) {
+		t.Fatalf("logout body = %s", body)
+	}
+	request(http.MethodPost, "/auth/logout", refreshBody("forged"), "", http.StatusUnauthorized)
+
+	// Fields a request does not define are ignored; a missing required
+	// field fails validation.
+	request(http.MethodPost, "/auth/refresh", `{"refresh_token":"forged","extra":{"nested":[1]}}`, "", http.StatusUnauthorized)
+	missing := request(http.MethodPost, "/auth/login", `{"email":"user@example.com","extra":true}`, "", http.StatusUnprocessableEntity)
+	if !bytes.Contains(missing, []byte(`{"field":"password","code":"REQUIRED"}`)) {
+		t.Fatalf("missing password body = %s", missing)
+	}
 
 	request(http.MethodGet, "/auth/me", "", "", http.StatusUnauthorized)
 	request(http.MethodGet, "/auth/me", "", "Bearer invalid", http.StatusUnauthorized)

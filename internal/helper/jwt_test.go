@@ -24,6 +24,7 @@ func TestSubjectRejectsInvalidClaimsAndSignature(t *testing.T) {
 		change func(*jwt.RegisteredClaims)
 	}{
 		{"expired", key, func(c *jwt.RegisteredClaims) { c.ExpiresAt = jwt.NewNumericDate(now.Add(-time.Minute)) }},
+		{"issued beyond the clock skew", key, func(c *jwt.RegisteredClaims) { c.IssuedAt = jwt.NewNumericDate(now.Add(time.Minute)) }},
 		{"no expiration", key, func(c *jwt.RegisteredClaims) { c.ExpiresAt = nil }},
 		{"wrong issuer", key, func(c *jwt.RegisteredClaims) { c.Issuer = "different-issuer" }},
 		{"wrong audience", key, func(c *jwt.RegisteredClaims) { c.Audience = jwt.ClaimStrings{"different-api"} }},
@@ -41,6 +42,24 @@ func TestSubjectRejectsInvalidClaimsAndSignature(t *testing.T) {
 				t.Fatalf("Subject error = %v, want invalid token", err)
 			}
 		})
+	}
+}
+
+func TestSubjectToleratesClockSkew(t *testing.T) {
+	key := bytes.Repeat([]byte{1}, 32)
+	tokens := NewTokens(key)
+	now := time.Now()
+	subject := uuid.NewV7().String()
+	// Another instance's clock runs 5 seconds ahead of this one.
+	value, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.RegisteredClaims{
+		Issuer: issuer, Audience: jwt.ClaimStrings{audience}, Subject: subject,
+		IssuedAt: jwt.NewNumericDate(now.Add(5 * time.Second)), ExpiresAt: jwt.NewNumericDate(now.Add(time.Minute)),
+	}).SignedString(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := tokens.Subject(value); err != nil || got != subject {
+		t.Fatalf("Subject = %q, %v; want the token accepted", got, err)
 	}
 }
 

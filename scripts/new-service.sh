@@ -87,6 +87,7 @@ Module: $module
 
 Next steps:
   cd $target
+  # set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in .env; the service needs them to start
   # describe the service at the top of README.md, then review the files
   git add -A && git commit -m "Initial commit from starter"
   git remote add origin <url>

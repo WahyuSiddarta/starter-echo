@@ -3,12 +3,11 @@ package controller
 import (
 	"crypto/subtle"
 	"errors"
-	"mime"
 	"net/http"
 	"strings"
+	"time"
 	"uuid"
 
-	"github.com/go-playground/validator/v10"
 	"github.com/labstack/echo/v5"
 
 	"starter-echo/internal/middleware"
@@ -17,30 +16,31 @@ import (
 
 const maxAuthBody = 16 << 10
 
+// loginEmailRate limits login attempts per account, whatever IP they come
+// from, so credential stuffing spread across many IPs still slows down. The
+// per-IP limit is registered on the route.
+var loginEmailRate = middleware.Rate{Requests: 10, Per: time.Hour, Burst: 10}
+
 type credentialsRequest struct {
 	Email    string `json:"email" validate:"required,email,max=254"`
 	Password string `json:"password" validate:"required,max=128"`
 }
+
+func (r *credentialsRequest) normalize() { r.Email = normalizeEmail(r.Email) }
 
 type registrationRequest struct {
 	Email    string `json:"email" validate:"required,email,max=254"`
 	Password string `json:"password" validate:"required,min=15,max=128"`
 }
 
-type fieldError struct {
-	Field string `json:"field"`
-	Code  string `json:"code"`
-	Param string `json:"param,omitempty"`
-}
+func (r *registrationRequest) normalize() { r.Email = normalizeEmail(r.Email) }
+
+func normalizeEmail(email string) string { return strings.ToLower(strings.TrimSpace(email)) }
 
 func (h *Controller) Register(c *echo.Context) error {
-	var input registrationRequest
-	if err := decodeAuthBody(c, &input); err != nil {
+	input, err := bindJSON[registrationRequest](c, maxAuthBody)
+	if err != nil {
 		return err
-	}
-	input.Email = strings.TrimSpace(input.Email)
-	if err := c.Validate(&input); err != nil {
-		return validationError(err)
 	}
 
 	ctx := c.Request().Context()
@@ -49,7 +49,7 @@ func (h *Controller) Register(c *echo.Context) error {
 		return err
 	}
 
-	user, err := h.models.CreateUser(ctx, uuid.NewV7().String(), strings.ToLower(input.Email), salt, hash, version)
+	user, err := h.models.CreateUser(ctx, uuid.NewV7().String(), input.Email, salt, hash, version)
 	if errors.Is(err, model.ErrEmailTaken) {
 		return echo.NewHTTPError(http.StatusConflict, "Email is already registered")
 	}
@@ -60,17 +60,16 @@ func (h *Controller) Register(c *echo.Context) error {
 }
 
 func (h *Controller) Login(c *echo.Context) error {
-	var input credentialsRequest
-	if err := decodeAuthBody(c, &input); err != nil {
+	input, err := bindJSON[credentialsRequest](c, maxAuthBody)
+	if err != nil {
 		return err
 	}
-	input.Email = strings.TrimSpace(input.Email)
-	if err := c.Validate(&input); err != nil {
-		return validationError(err)
+	if err := h.rateLimits.Check(c, "auth.login.email", input.Email, loginEmailRate); err != nil {
+		return err
 	}
 
 	ctx := c.Request().Context()
-	credentials, err := h.models.UserCredentials(ctx, strings.ToLower(input.Email))
+	credentials, err := h.models.UserCredentials(ctx, input.Email)
 	missing := errors.Is(err, model.ErrUserNotFound)
 	if err != nil && !missing {
 		return err
@@ -110,40 +109,6 @@ func (h *Controller) Me(c *echo.Context) error {
 		return err
 	}
 	return c.JSON(http.StatusOK, response{Status: statusOK, Data: user})
-}
-
-func decodeAuthBody(c *echo.Context, target any) error {
-	request := c.Request()
-	mediaType, _, err := mime.ParseMediaType(request.Header.Get("Content-Type"))
-	if err != nil || mediaType != echo.MIMEApplicationJSON {
-		return echo.ErrUnsupportedMediaType
-	}
-	request.Body = http.MaxBytesReader(c.Response(), request.Body, maxAuthBody)
-	if err := c.Echo().JSONSerializer.Deserialize(c, target); err != nil {
-		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
-			return echo.ErrStatusRequestEntityTooLarge
-		}
-		return echo.NewHTTPError(http.StatusBadRequest, "Invalid JSON body")
-	}
-	return nil
-}
-
-// validationError turns validator failures into a 422 with stable field codes.
-// Other errors pass through unchanged.
-func validationError(err error) error {
-	var validationErrors validator.ValidationErrors
-	if !errors.As(err, &validationErrors) {
-		return err
-	}
-	fields := make([]fieldError, 0, len(validationErrors))
-	for _, field := range validationErrors {
-		fields = append(fields, fieldError{Field: field.Field(), Code: strings.ToUpper(field.Tag()), Param: field.Param()})
-	}
-	return &apiError{
-		status:  http.StatusUnprocessableEntity,
-		code:    "VALIDATION_FAILED",
-		details: map[string]any{"fields": fields},
-	}
 }
 
 // upgradePassword rehashes a verified password with the current scheme. The

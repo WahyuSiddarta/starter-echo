@@ -100,3 +100,53 @@ func revokedInRedis(tokenEntry, userEntry any, issuedAt time.Time) bool {
 func issuedBefore(issuedAt, cutoff time.Time) bool {
 	return issuedAt.Before(cutoff.Truncate(time.Second))
 }
+
+const (
+	// revokeRefreshToken records a logout. A token ID already listed stays
+	// as it is, so logging out twice is harmless.
+	revokeRefreshToken = `INSERT INTO refresh_token_blacklist (id, note) VALUES ($1, 'logout')
+ON CONFLICT (id) DO NOTHING`
+
+	// deleteExpiredBlacklistEntries deletes one batch of rows older than
+	// the refresh token lifetime ($1, in seconds), which revoke nothing that
+	// has not already expired.
+	deleteExpiredBlacklistEntries = `DELETE FROM refresh_token_blacklist WHERE id IN (
+	SELECT id FROM refresh_token_blacklist
+	WHERE revoked_before < now() - make_interval(secs => $1)
+	LIMIT 500)`
+	expiredBlacklistBatch = 500
+)
+
+// RevokeRefreshToken adds a refresh token's ID to the blacklist until the
+// token expires: in Redis when REDIS_URL is set, with a TTL, and in
+// PostgreSQL otherwise, where DeleteExpiredBlacklistEntries removes it.
+func (m *Models) RevokeRefreshToken(ctx context.Context, tokenID string, expiresAt time.Time) error {
+	if m.blacklistRedis != nil {
+		// The margin covers the clock skew that token checks allow.
+		ttl := time.Until(expiresAt) + time.Minute
+		if err := m.blacklistRedis.Set(ctx, blacklistKeyPrefix+tokenID, "logout", ttl).Err(); err != nil {
+			return fmt.Errorf("revoke refresh token in Redis: %w", err)
+		}
+		return nil
+	}
+	if _, err := ant.Raw[any](m.db, revokeRefreshToken, tokenID).Exec(ctx); err != nil {
+		return fmt.Errorf("revoke refresh token: %w", err)
+	}
+	return nil
+}
+
+// DeleteExpiredBlacklistEntries deletes PostgreSQL blacklist rows older than
+// lifetime, in batches so no statement holds many row locks. A row's
+// revoked_before is at or after the issue time of every token it revokes,
+// so after lifetime those tokens have all expired.
+func (m *Models) DeleteExpiredBlacklistEntries(ctx context.Context, lifetime time.Duration) error {
+	for {
+		n, err := ant.Raw[any](m.db, deleteExpiredBlacklistEntries, lifetime.Seconds()).Exec(ctx)
+		if err != nil {
+			return fmt.Errorf("delete expired blacklist entries: %w", err)
+		}
+		if n < expiredBlacklistBatch {
+			return nil
+		}
+	}
+}
