@@ -2,25 +2,141 @@
 
 A minimal HTTP service using Go 1.27 or newer and Echo v5.
 
-## Start the server
+It is a JSON API server that already handles the parts every production service needs and nobody wants to rebuild: configuration, structured logging, graceful shutdown, health checks, error responses, request validation, rate limiting, panic alerts, and optional email-and-password authentication on PostgreSQL. You add your own endpoints on top; the rest is wired, tested, and documented below.
 
-From the repository root, start Air.
+## Contents
 
-```sh
-air
+- [What you get](#what-you-get)
+- [How it fits together](#how-it-fits-together)
+- [Quick start](#quick-start)
+- [Add a feature](#add-a-feature)
+- [Run in production](#run-in-production)
+- Reference: [Layout](#layout), [Configuration](#configuration), [API responses](#api-responses), [Validate JSON requests](#validate-json-requests), [PostgreSQL authentication](#postgresql-authentication), [Idempotent requests](#idempotent-requests), [Rate limiting](#rate-limiting), [Background jobs](#background-jobs), [Send Telegram messages](#send-telegram-messages), [Request panic recovery](#request-panic-recovery), [Proxies and browsers](#proxies-and-browsers), [Health and readiness](#health-and-readiness), [Logging](#logging)
+
+## What you get
+
+- **One response shape.** Every response, success or error, is `{"status": ..., "data": ..., "message": ...}`. Handlers return errors and one central handler writes them, so clients never see a stack trace or a raw library message.
+- **Typed, validated input.** Request bodies decode into Go structs and are checked with `validate` tags. Failures come back as HTTP 422 with a stable code per field, such as `MIN_LENGTH` with `min: 15`, that a client can translate.
+- **Configuration that fails fast.** All settings come from environment variables, are read once at startup, and are validated before anything starts. A typo stops the process with a clear message instead of failing on the first request.
+- **Logs you can search.** JSON logs on stdout with a request ID and route on every line. Sensitive query values are redacted, and info logs can be sampled to keep volume down while errors are always kept.
+- **Safe shutdown.** On `SIGTERM` the service reports itself not ready, lets in-flight requests and background jobs finish, then exits. Deploys do not cut requests off.
+- **Panic alerts.** A panic in a handler becomes an HTTP 500 for that request only, is logged with its stack, and is sent to Telegram.
+- **Authentication, when you want it.** Register, login, token refresh, logout, and "who am I", with Argon2id password hashing and short-lived JWT access tokens.
+- **Protection against retries and floods.** Idempotency keys make a retried "create order" run once, and per-IP, per-user, and per-email rate limits slow abuse down.
+
+## How it fits together
+
+### Startup
+
+`main.go` runs once, top to bottom:
+
+1. **Load configuration** (`internal/config`). Read the environment, apply defaults, validate everything. Stop here on any error.
+2. **Open connections** (`internal/database`). The PostgreSQL pool if `DATABASE_URL` is set, Redis clients if `REDIS_URL` is set.
+3. **Build shared services.** The models that hold every query (`internal/model`), the background job runner, the Telegram sender, the rate limiter, and the idempotency store.
+4. **Build the controller and router.** One controller holds all handlers; the router attaches middleware and registers routes.
+5. **Serve** (`server.go`) until a shutdown signal, then drain and close everything in reverse order.
+
+Each piece receives what it needs through its constructor. Nothing reads environment variables or global state after startup, which is why every part can be tested on its own.
+
+### A request
+
+```text
+client
+  │
+  ▼
+request ID ─► panic recovery ─► request log ─► CORS (if configured) ─► security headers ─► 5 MiB body limit ─► 60 s timeout
+  │
+  ▼
+route middleware (per route): rate limit, RequireJWT, idempotency
+  │
+  ▼
+controller handler ─► model (PostgreSQL / Redis)
+  │
+  ▼
+JSON response, or an error turned into the standard error response
 ```
 
-If Air is missing, install it with `go install github.com/air-verse/air@v1.67.4` and make sure your Go binary directory is on `PATH`.
+A handler's job is small: bind and validate the input, run the business rules, call model methods for storage, and return either a response or an error. Logging, error formatting, panics, limits, and timeouts are handled around it.
 
-In another terminal, check the server on the default port.
+### What PostgreSQL and Redis turn on
 
-```sh
-curl -i http://localhost:8080/health
-```
+Both are optional. The service runs with neither, and each one you add turns on more:
 
-Expect HTTP 200 with `{"status":"OK","data":{"status":"ok"}}`. If you changed `PORT`, use that port in the URL.
+| Feature | Neither | With PostgreSQL | With PostgreSQL and Redis |
+| --- | --- | --- | --- |
+| Health, readiness, your own endpoints | yes | yes | yes |
+| Authentication (also needs `JWT_SECRET` and `PASSWORD_PEPPER`) | off | on | on |
+| Refresh token blacklist (logout) | off | `refresh_token_blacklist` table | Redis database 0 |
+| Idempotency keys | off | `idempotency_keys` table | Redis database 1 |
+| Rate limits | process memory | process memory | process memory |
+| `GET /ready` checks | nothing | PostgreSQL | PostgreSQL and Redis |
 
-Air loads the local `.env` and restarts the service when Go source, `go.mod`, `go.sum`, or `.env` changes. Settings exported in your shell take precedence. Press `Ctrl+C` in the Air terminal to stop the server.
+Telegram is always required, because panic alerts go there.
+
+Rate limits are kept in each instance's memory, so with several instances behind a load balancer each one has its own budget. Everything else that must agree across instances, such as idempotency locks and the blacklist, lives in PostgreSQL or Redis.
+
+## Quick start
+
+You need Go 1.27 or newer, [Air](https://github.com/air-verse/air) for live reload, and a Telegram bot token with a chat to send alerts to (create a bot with [@BotFather](https://t.me/BotFather)).
+
+1. Create your local settings and fill in the Telegram values:
+
+   ```sh
+   cp .env.example .env
+   # edit .env: TELEGRAM_BOT_TOKEN=... and TELEGRAM_CHAT_ID=...
+   ```
+
+2. Start the server from the repository root:
+
+   ```sh
+   air
+   ```
+
+   If Air is missing, install it with `go install github.com/air-verse/air@v1.67.4` and make sure your Go binary directory is on `PATH`. Air loads `.env` and restarts the service when Go source, `go.mod`, `go.sum`, or `.env` changes. Settings exported in your shell take precedence. Press `Ctrl+C` to stop.
+
+3. In another terminal, check it:
+
+   ```sh
+   curl -i http://localhost:8080/health
+   ```
+
+   Expect HTTP 200 with `{"status":"OK","data":{"status":"ok"}}`. If you changed `PORT`, use that port.
+
+### Turn on authentication
+
+1. In `.env`, set `DATABASE_URL` to a PostgreSQL database, `DB_MAX_CONNS` to a pool size such as `10`, and uncomment `JWT_SECRET` and `PASSWORD_PEPPER`. Generate each secret separately with `openssl rand -hex 32`.
+2. Create the tables:
+
+   ```sh
+   export DATABASE_URL=postgres://user:password@localhost:5432/yourdb
+   go run ./cmd/migrate up
+   ```
+
+3. Air restarts on the `.env` change. Try the flow:
+
+   ```sh
+   curl -s localhost:8080/auth/register -H 'Content-Type: application/json' \
+     -d '{"email":"me@example.com","password":"a long enough passphrase"}'
+
+   curl -s localhost:8080/auth/login -H 'Content-Type: application/json' \
+     -d '{"email":"me@example.com","password":"a long enough passphrase"}'
+   # copy data.access_token from the response
+
+   curl -s localhost:8080/auth/me -H 'Authorization: Bearer <access_token>'
+   ```
+
+Optionally set `REDIS_URL` to move the blacklist and idempotency data to Redis.
+
+## Add a feature
+
+A typical endpoint, such as "create an order", touches each layer once:
+
+1. **Schema.** Add the next numbered file in `migrations/versions/`, such as `0005_create_orders.sql`, and run `go run ./cmd/migrate up`. Never edit a migration that has already been applied.
+2. **Model.** In `internal/model/orders.go`, define the `Order` type, register its table on `model.DB`, and add query methods on `*model.Models`, such as `CreateOrder`. All SQL and Redis access lives here.
+3. **Controller.** In `internal/controller/orders.go`, define the request type with `json` and `validate` tags and a handler method on `*Controller`. Read the body with `bindJSON`, apply business rules, call the model, and return `c.JSON(...)` or an error.
+4. **Route.** Register the handler in `internal/router`, with the middleware it needs: `middleware.RequireJWT(tokens)` for signed-in users, a rate limit, and `idempotency.Require()` if a retry must not create a second order.
+5. **Settings.** If the feature needs configuration, add it to `internal/config`, validate it there, add the key to `.env.example`, and pass the value in through `main.go`.
+6. **Tests.** Route tests run the real router and models against a mocked SQL connection; see `internal/router/auth_test.go` for the pattern.
 
 ## Run in production
 
@@ -59,20 +175,27 @@ It makes no commit and downloads nothing. The service does not start until you s
 
 ## Layout
 
-- `main.go` loads configuration and wires application dependencies.
-- `server.go` runs the HTTP server and coordinates graceful shutdown.
-- `internal/background/` runs detached jobs and drains them at shutdown.
-- `internal/config/` loads and validates startup settings from the environment.
-- `internal/controller/` owns Echo handlers and their business workflows. Startup creates one shared controller for all route groups.
-- `internal/helper/` is for shared utilities.
-- `internal/model/` owns domain types and queries, written with the [ant](https://github.com/skudra-go/ant) ORM. Startup injects the shared `*sql.DB` once into `model.Models`.
-- `migrations/` holds the schema as numbered SQL files in `versions/`, applied by `cmd/migrate`.
-- `internal/middleware/idempotency.go` runs repeated requests with the same `Idempotency-Key` once, using Redis database 1 or PostgreSQL.
-- `internal/database/` opens the shared PostgreSQL pool using pgx and initializes Redis clients.
-- `internal/logging/` owns Zap setup, sampling, and request logging.
-- `internal/middleware/` contains request middleware, including panic recovery.
-- `internal/router/` configures Echo and registers routes and middleware.
-- `internal/telegram/` sends Telegram bot messages using Resty.
+```text
+.
+├── main.go                 startup: load settings, build everything, start serving
+├── server.go               HTTP server lifecycle and graceful shutdown
+├── cmd/migrate/            database migration command
+├── migrations/versions/    schema as numbered SQL files, embedded in the binary
+├── scripts/                helper scripts
+└── internal/
+    ├── config/             reads and validates every environment variable
+    ├── database/           opens the PostgreSQL pool and Redis clients
+    ├── model/              domain types and all storage: SQL queries and Redis commands
+    ├── controller/         HTTP handlers, request and response types, business rules
+    ├── router/             Echo setup, global middleware, route registration
+    ├── middleware/         JWT guard, rate limits, idempotency, panic recovery
+    ├── logging/            Zap JSON logs, request IDs, request logging
+    ├── background/         detached jobs that drain at shutdown
+    ├── telegram/           queued Telegram messages through a worker pool
+    └── helper/             small utilities: JWT signing and checking, validator setup
+```
+
+Dependencies point one way: the router uses the controller and middleware, the controller uses models, and models use the database connections. Models are the only code that talks to PostgreSQL or Redis, and `internal/config` is the only code that reads the environment. Queries are written with the [ant](https://github.com/skudra-go/ant) ORM.
 
 ## Background jobs
 
